@@ -2,14 +2,24 @@
 
 Your own little computer in the cloud, for your files.
 
-Upload a zip once. Then just ask: "make a gallery from these photos",
-"merge these PDFs", "resize every image". An agent living on your
-personal Fly.io Sprite does the work on your files and hands back
-the result. Your files persist between visits.
+Create an account with a username and password, upload any files
+(zips can auto-extract), then just ask: "make a gallery from these
+photos", "merge these PDFs", "install a tool and convert this".
+An agent living on your personal Fly.io Sprite does the work. It
+has a full shell on its own isolated machine, so it can run scripts
+and install packages. Files it creates come back as downloads.
+Your account, session, Sprite and files persist between visits.
+Registering with a username from the old name-only login claims
+that account and keeps its Sprite.
 
 Built for Fly.io Hack-mas 2026. The agent runs on a Sprite and calls
 the model through a Sprites connector, so the API key never lands
-on the Sprite.
+on the Sprite. It uses free OpenRouter models only (with fallbacks),
+so the demo costs nothing in model credits. Accounts, hashed
+passwords (scrypt), persistent sessions and the user to Sprite
+mapping live in SQLite on the Fly volume; the db layer is small
+enough to move to Postgres later if the app ever runs more than
+one machine.
 
 ## Architecture (C4)
 
@@ -17,7 +27,7 @@ Level 1, system context:
 
 ```mermaid
 flowchart LR
-    User([User]) -->|signs in, uploads zip, asks| App[Pocket Sprite web app]
+    User([User]) -->|registers, uploads files, asks| App[Pocket Sprite web app]
     App -->|creates and talks to| Sprite[User's personal Sprite<br/>agent + files]
     Sprite -->|model calls via connector,<br/>key stays off the Sprite| Model[Model provider]
 ```
@@ -28,8 +38,8 @@ Level 2, containers:
 flowchart TB
     subgraph Main["Main app on Fly.io (orchestrator)"]
         Web[Web UI]
-        API[API server<br/>auth, routing, rate limits]
-        DB[(SQLite<br/>users, sprite mapping, usage)]
+        API[API server<br/>auth, files, routing, rate limits]
+        DB[(SQLite<br/>users, sessions, sprite mapping, usage)]
     end
     subgraph UserSprite["Each user's Sprite"]
         Agent[Agent service<br/>planner loop + tools]

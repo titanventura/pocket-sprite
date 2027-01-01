@@ -1,25 +1,157 @@
 """Talking to Sprites.
 
 Real mode: create a Sprite through the Sprites API, set up the agent
-service inside it, and reach it by executing a local curl on that
-Sprite. The agent port is never exposed publicly.
+service inside it, and reach it by executing commands on that Sprite.
+Files move through exec as base64. The agent port is never exposed
+publicly.
 
 Mock mode (no token): one local folder per user and the same agent
 code imported directly, so the whole flow runs on a laptop.
 """
 import base64
+import http.client
 import json
 import os
 import re
-import http.client
+import secrets
+import shlex
 import urllib.parse
 import urllib.request
+import zipfile
+
+AGENT_VERSION = 2
+DEFAULT_MODELS = (
+    "z-ai/glm-5.3:free,"
+    "prime-intellect/intellect-4:free,"
+    "google/gemma-4-31b-it:free,"
+    "nvidia/nemotron-3-ultra-550b-a55b:free"
+)
+# Base64 characters per exec call when uploading. The command travels
+# in a URL query string, so this stays well clear of URL limits while
+# needing far fewer round trips than the old 20000.
+UPLOAD_CHUNK = 60000
+DOWNLOAD_CAP_BYTES = 25 * 1024 * 1024
 
 
-def sprite_name_for(user_name):
+class TooLargeError(ValueError):
+    pass
+
+
+def sprite_name_for(user_name, prefix=None):
     slug = re.sub(r"[^a-z0-9]+", "-", user_name.lower()).strip("-")
-    prefix = os.environ.get("SPRITE_PREFIX", "pocket-")
+    if prefix is None:
+        prefix = os.environ.get("SPRITE_PREFIX", "pocket-")
     return f"{prefix}{slug}"[:48]
+
+
+def _basename(filename):
+    """Reduce an uploaded filename to a safe plain name."""
+    name = os.path.basename((filename or "").replace("\\", "/").strip())
+    if not name or name in (".", ".."):
+        raise ValueError("a filename is required")
+    return name
+
+
+def _extract_zip(workspace, zip_path):
+    """Extract a zip inside workspace, refusing paths that escape it."""
+    root = os.path.abspath(workspace)
+    count = 0
+    with zipfile.ZipFile(zip_path) as archive:
+        for member in archive.namelist():
+            target = os.path.abspath(os.path.join(root, member))
+            if target != root and not target.startswith(root + os.sep):
+                raise ValueError(f"zip entry escapes the workspace: {member}")
+            if not member.endswith("/"):
+                count += 1
+        archive.extractall(root)
+    return count
+
+
+# Small Python programs run on the Sprite through exec. They print a
+# marker line so the result is easy to pick out of the exec output.
+
+_LIST_SCRIPT = """
+import json, os
+root = os.path.expanduser("~/workspace")
+os.makedirs(root, exist_ok=True)
+files = []
+for dirpath, dirs, names in os.walk(root):
+    dirs[:] = [d for d in dirs if not d.startswith(".pocket-")]
+    for name in names:
+        if name.startswith(".pocket-"):
+            continue
+        full = os.path.join(dirpath, name)
+        try:
+            stat = os.stat(full)
+        except OSError:
+            continue
+        files.append({
+            "path": os.path.relpath(full, root).replace(os.sep, "/"),
+            "size": stat.st_size,
+            "modified": int(stat.st_mtime),
+        })
+files.sort(key=lambda item: item["path"])
+print("FILES:" + json.dumps(files))
+"""
+
+_DOWNLOAD_SCRIPT = """
+import base64, os, sys
+root = os.path.abspath(os.path.expanduser("~/workspace"))
+target = os.path.abspath(os.path.join(root, sys.argv[1]))
+if target != root and not target.startswith(root + os.sep):
+    print("ERROR:path escapes the workspace")
+elif not os.path.isfile(target):
+    print("ERROR:file not found")
+elif os.path.getsize(target) > 25 * 1024 * 1024:
+    print("ERROR:file is larger than the 25 MB download cap")
+else:
+    with open(target, "rb") as fh:
+        data = fh.read()
+    print("B64START")
+    print(base64.b64encode(data).decode())
+    print("B64END")
+"""
+
+_DELETE_SCRIPT = """
+import os, sys
+root = os.path.abspath(os.path.expanduser("~/workspace"))
+target = os.path.abspath(os.path.join(root, sys.argv[1]))
+if target == root or not target.startswith(root + os.sep):
+    print("ERROR:path escapes the workspace")
+elif not os.path.isfile(target):
+    print("ERROR:file not found")
+else:
+    os.remove(target)
+    print("OK")
+"""
+
+_FINALIZE_UPLOAD_SCRIPT = """
+import base64, os, sys, zipfile
+root = os.path.abspath(os.path.expanduser("~/workspace"))
+b64_path = os.path.join(root, sys.argv[1])
+filename = os.path.basename(sys.argv[2])
+extract = sys.argv[3] == "1"
+with open(b64_path, "rb") as fh:
+    data = base64.b64decode(fh.read())
+os.remove(b64_path)
+target = os.path.join(root, filename)
+with open(target, "wb") as fh:
+    fh.write(data)
+message = "Uploaded " + filename + "."
+if extract and filename.lower().endswith(".zip"):
+    count = 0
+    with zipfile.ZipFile(target) as archive:
+        for member in archive.namelist():
+            dest = os.path.abspath(os.path.join(root, member))
+            if dest != root and not dest.startswith(root + os.sep):
+                print("ERROR:zip entry escapes the workspace: " + member)
+                sys.exit(0)
+            if not member.endswith("/"):
+                count += 1
+        archive.extractall(root)
+    message = "Uploaded " + filename + " and extracted " + str(count) + " files."
+print("RESULT:" + message)
+"""
 
 
 class SpritesClient:
@@ -29,6 +161,8 @@ class SpritesClient:
     @property
     def mock(self):
         return not self.config.sprites_token
+
+    # -- low level real-mode plumbing -----------------------------------
 
     def _api(self, path, payload=None):
         req = urllib.request.Request(
@@ -60,37 +194,104 @@ class SpritesClient:
                 out.append(event.get("data", ""))
         return "".join(out)
 
-    def create(self, name):
+    def _exec_python(self, sprite_name, script, *args):
+        """Run a Python program on the Sprite with plain string args."""
+        encoded = base64.b64encode(script.encode()).decode()
+        quoted_args = " ".join(shlex.quote(arg) for arg in args)
+        command = f"printf %s '{encoded}' | base64 -d | python3 - {quoted_args}"
+        return self.exec(sprite_name, command)
+
+    @staticmethod
+    def _marked(out, marker):
+        for line in out.splitlines():
+            if line.startswith(marker):
+                return line[len(marker):].strip()
+        return None
+
+    def _raise_for_error(self, out):
+        message = self._marked(out, "ERROR:")
+        if message is None:
+            return
+        if "not found" in message:
+            raise FileNotFoundError(message)
+        if "larger" in message:
+            raise TooLargeError(message)
+        raise ValueError(message)
+
+    def _health(self, sprite_name):
+        out = self.exec(sprite_name, "curl -s -m 5 localhost:8080/health")
+        start, end = out.find("{"), out.rfind("}") + 1
+        if start < 0 or end <= start:
+            return None
+        try:
+            return json.loads(out[start:end])
+        except json.JSONDecodeError:
+            return None
+
+    # -- sprite setup ----------------------------------------------------
+
+    def ensure(self, name):
+        """Create the Sprite if needed and make sure agent v2 is running."""
         if self.mock:
-            os.makedirs(os.path.join(self.config.mock_dir, name), exist_ok=True)
+            os.makedirs(self.workspace(name), exist_ok=True)
             return name
         try:
             self._api("/v1/sprites", {"name": name})
         except Exception:
             pass  # may already exist for this user
-        if '"ok"' in self.exec(name, "curl -s -m 5 localhost:8080/health"):
-            return name  # agent already set up
-        gateway = os.environ.get("CONNECTOR_GATEWAY_URL", "")
+        health = self._health(name)
+        if health and health.get("version") == AGENT_VERSION:
+            return name  # current agent already set up
+        gateway = (
+            os.environ.get("CONNECTOR_GATEWAY_URL")
+            or os.environ.get("CONNECTOR_BASE_URL", "")
+        )
+        models = os.environ.get("MODELS", DEFAULT_MODELS)
+        model = os.environ.get("MODEL") or models.split(",")[0].strip()
         setup = f"""
 set -e
 cd ~
-git clone -q https://github.com/titanventura/pocket-sprite.git 2>/dev/null \
-  || (cd pocket-sprite && git pull -q)
+if [ -d ~/pocket-sprite/.git ]; then
+  git -C ~/pocket-sprite pull -q || true
+else
+  git clone -q https://github.com/titanventura/pocket-sprite.git
+fi
 python3 -c "import PIL, pypdf" 2>/dev/null \
   || pip install -q --user Pillow pypdf
 mkdir -p ~/workspace
 sprite-env services delete agent >/dev/null 2>&1 || true
 sprite-env services create agent --http-port 8080 --restart always \
-  --env CONNECTOR_BASE_URL={gateway} \
-  --env MODEL={os.environ.get("MODEL", "openai/gpt-4.1-mini")} \
+  --env CONNECTOR_BASE_URL={shlex.quote(gateway)} \
+  --env MODEL={shlex.quote(model)} \
+  --env MODELS={shlex.quote(models)} \
   -- /bin/sh -lc "cd ~/pocket-sprite && python3 -m agent.server" >/dev/null
-sleep 2
-curl -s localhost:8080/health
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  out=$(curl -s -m 2 localhost:8080/health || true)
+  case "$out" in *'"version": {AGENT_VERSION}'*|*'"version":{AGENT_VERSION}'*) echo "$out"; exit 0;; esac
+  sleep 1
+done
+curl -s -m 5 localhost:8080/health || true
 """
         out = self.exec(name, setup)
-        if '"ok"' not in out:
-            raise RuntimeError(f"agent setup failed: {out[-300:]}")
+        health = None
+        start, end = out.rfind("{"), out.rfind("}") + 1
+        if start >= 0 and end > start:
+            try:
+                health = json.loads(out[start:end])
+            except json.JSONDecodeError:
+                health = None
+        if not health or health.get("version") != AGENT_VERSION:
+            raise RuntimeError(
+                "agent setup did not reach version "
+                f"{AGENT_VERSION}: {out[-300:]}"
+            )
         return name
+
+    def create(self, name):
+        """Old name for ensure(), kept for compatibility."""
+        return self.ensure(name)
+
+    # -- files -----------------------------------------------------------
 
     def workspace(self, sprite_name):
         """Local workspace path in mock mode."""
@@ -98,42 +299,143 @@ curl -s localhost:8080/health
         os.makedirs(path, exist_ok=True)
         return path
 
-    def upload(self, sprite_name, zip_bytes):
-        if self.mock:
-            from agent.tools import unzip
+    def _safe_local(self, sprite_name, relpath):
+        root = os.path.abspath(self.workspace(sprite_name))
+        target = os.path.abspath(os.path.join(root, relpath or ""))
+        if target != root and not target.startswith(root + os.sep):
+            raise ValueError("path escapes the workspace")
+        return target
 
-            path = os.path.join(self.workspace(sprite_name), "upload.zip")
-            with open(path, "wb") as fh:
-                fh.write(zip_bytes)
-            return unzip(self.workspace(sprite_name), "upload.zip")
-        encoded = base64.b64encode(zip_bytes).decode()
-        self.exec(sprite_name,
-                  "mkdir -p ~/workspace && rm -f ~/workspace/upload.b64")
-        for i in range(0, len(encoded), 20000):
-            chunk = encoded[i:i + 20000]
-            self.exec(sprite_name,
-                      f"printf %s '{chunk}' >> ~/workspace/upload.b64")
-        out = self.exec(sprite_name, """
-cd ~/workspace && base64 -d upload.b64 > upload.zip && rm upload.b64
-python3 -c "import zipfile; z=zipfile.ZipFile('upload.zip'); z.extractall('.'); print('Unzipped', len(z.namelist()), 'files.')"
-""")
-        match = re.search(r"Unzipped \d+ files\.", out)
-        return match.group(0) if match else "Uploaded."
+    def upload_file(self, sprite_name, filename, data, extract=False):
+        """Store one file in the workspace. Returns a result message."""
+        name = _basename(filename)
+        if not data:
+            raise ValueError("empty upload")
+        if self.mock:
+            workspace = self.workspace(sprite_name)
+            target = os.path.join(workspace, name)
+            with open(target, "wb") as fh:
+                fh.write(data)
+            if extract and name.lower().endswith(".zip"):
+                count = _extract_zip(workspace, target)
+                return f"Uploaded {name} and extracted {count} files."
+            return f"Uploaded {name}."
+        encoded = base64.b64encode(data).decode()
+        temp = f".pocket-upload-{secrets.token_hex(6)}.b64"
+        self.exec(
+            sprite_name,
+            f"mkdir -p ~/workspace && rm -f ~/workspace/{temp}",
+        )
+        for i in range(0, len(encoded), UPLOAD_CHUNK):
+            chunk = encoded[i:i + UPLOAD_CHUNK]
+            self.exec(sprite_name, f"printf %s '{chunk}' >> ~/workspace/{temp}")
+        out = self._exec_python(
+            sprite_name,
+            _FINALIZE_UPLOAD_SCRIPT,
+            temp,
+            name,
+            "1" if extract else "0",
+        )
+        self._raise_for_error(out)
+        result = self._marked(out, "RESULT:")
+        if result is None:
+            raise RuntimeError(f"upload failed: {out[-300:]}")
+        return result
+
+    def upload(self, sprite_name, zip_bytes):
+        """Old zip-only upload, kept for compatibility."""
+        return self.upload_file(sprite_name, "upload.zip", zip_bytes, extract=True)
+
+    def list_files(self, sprite_name):
+        """[{path, size, modified}] for every file in the workspace."""
+        if self.mock:
+            root = self.workspace(sprite_name)
+            files = []
+            for dirpath, dirs, names in os.walk(root):
+                dirs[:] = [d for d in dirs if not d.startswith(".pocket-")]
+                for name in names:
+                    if name.startswith(".pocket-"):
+                        continue
+                    full = os.path.join(dirpath, name)
+                    stat = os.stat(full)
+                    files.append({
+                        "path": os.path.relpath(full, root).replace(os.sep, "/"),
+                        "size": stat.st_size,
+                        "modified": int(stat.st_mtime),
+                    })
+            files.sort(key=lambda item: item["path"])
+            return files
+        out = self._exec_python(sprite_name, _LIST_SCRIPT)
+        payload = self._marked(out, "FILES:")
+        if payload is None:
+            raise RuntimeError(f"could not list files: {out[-300:]}")
+        return json.loads(payload)
+
+    def download_file(self, sprite_name, path):
+        """Raw bytes of one workspace file, capped at 25 MB."""
+        if self.mock:
+            target = self._safe_local(sprite_name, path)
+            if not os.path.isfile(target):
+                raise FileNotFoundError("file not found")
+            if os.path.getsize(target) > DOWNLOAD_CAP_BYTES:
+                raise TooLargeError("file is larger than the 25 MB download cap")
+            with open(target, "rb") as fh:
+                return fh.read()
+        out = self._exec_python(sprite_name, _DOWNLOAD_SCRIPT, path or "")
+        self._raise_for_error(out)
+        start = out.find("B64START")
+        end = out.find("B64END")
+        if start < 0 or end < 0 or end <= start:
+            raise RuntimeError(f"download failed: {out[-300:]}")
+        encoded = re.sub(r"\s+", "", out[start + len("B64START"):end])
+        return base64.b64decode(encoded, validate=True)
+
+    def delete_file(self, sprite_name, path):
+        if self.mock:
+            target = self._safe_local(sprite_name, path)
+            if target == os.path.abspath(self.workspace(sprite_name)):
+                raise ValueError("path escapes the workspace")
+            if not os.path.isfile(target):
+                raise FileNotFoundError("file not found")
+            os.remove(target)
+            return True
+        out = self._exec_python(sprite_name, _DELETE_SCRIPT, path or "")
+        self._raise_for_error(out)
+        if "OK" not in out.splitlines():
+            raise RuntimeError(f"delete failed: {out[-300:]}")
+        return True
+
+    # -- agent -----------------------------------------------------------
 
     def ask(self, sprite_name, prompt):
-        """Send one request to the agent living on the user's Sprite."""
+        """Send one request to the agent living on the user's Sprite.
+
+        Returns the agent result: {steps, summary, outputs, model}.
+        """
         if self.mock:
             from agent.planner import run_agent
 
-            return run_agent(self.workspace(sprite_name), prompt)
-        payload = base64.b64encode(
-            json.dumps({"prompt": prompt}).encode()
-        ).decode()
-        script = (
-            f"echo {payload} | base64 -d | "
-            "curl -s -X POST localhost:8080/ask "
-            "-H 'Content-Type: application/json' --data-binary @-"
-        )
-        out = self.exec(sprite_name, script)
-        start, end = out.find("{"), out.rfind("}") + 1
-        return json.loads(out[start:end])
+            result = run_agent(self.workspace(sprite_name), prompt)
+        else:
+            payload = base64.b64encode(
+                json.dumps({"prompt": prompt}).encode()
+            ).decode()
+            script = (
+                f"echo {payload} | base64 -d | "
+                "curl -s -m 300 -X POST localhost:8080/ask "
+                "-H 'Content-Type: application/json' --data-binary @-"
+            )
+            out = self.exec(sprite_name, script)
+            start, end = out.find("{"), out.rfind("}") + 1
+            if start < 0 or end <= start:
+                raise RuntimeError(f"agent did not answer: {out[-300:]}")
+            result = json.loads(out[start:end])
+        if not isinstance(result, dict):
+            raise RuntimeError("agent returned an unexpected answer")
+        if result.get("error"):
+            raise RuntimeError(str(result["error"]))
+        result.setdefault("steps", [])
+        result.setdefault("summary", "")
+        result.setdefault("outputs", [])
+        result.setdefault("model", None)
+        return result

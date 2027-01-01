@@ -1,101 +1,320 @@
 """Orchestrator: the front door.
 
-Login, upload, rate limits, Sprite creation, and routing requests
-to the agent on each user's Sprite. The thinking happens there,
-not here.
+Accounts, cookie sessions, file upload and download, rate limits,
+Sprite creation, and routing requests to the agent on each user's
+Sprite. The thinking happens there, not here.
 """
-import base64
 import json
+import mimetypes
 import os
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import urllib.parse
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app.config import config
-from app.db import DB
-from app.sprites import SpritesClient, sprite_name_for
+from app.db import DB, AuthError
+from app.sprites import SpritesClient, TooLargeError, sprite_name_for
 from app.web import PAGE
 
-db = DB(config.db_path)
+db = DB(config.db_path, session_days=config.session_days)
 sprites = SpritesClient(config)
+
+MAX_JSON_BYTES = 1024 * 1024
+
+
+def _public_user(user):
+    return {"username": user["name"], "sprite": user["sprite"]}
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code, payload, content_type="application/json"):
-        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    protocol_version = "HTTP/1.1"
+
+    # -- sending ---------------------------------------------------------
+
+    def _send(self, code, body, content_type, extra_headers=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-    def _body(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+    def _send_json(self, code, payload, extra_headers=None):
+        self._send(
+            code,
+            json.dumps(payload).encode(),
+            "application/json",
+            extra_headers,
+        )
+
+    def _error(self, code, message):
+        self._send_json(code, {"error": message})
+
+    # -- request helpers ---------------------------------------------------
+
+    def _body_bytes(self, limit):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length < 0:
+            raise ValueError("bad Content-Length")
+        if length > limit:
+            # Do not read an oversized body into a keep-alive connection.
+            self.close_connection = True
+            raise TooLargeError("request body too large")
+        return self.rfile.read(length) if length else b""
+
+    def _body_json(self):
+        raw = self._body_bytes(MAX_JSON_BYTES)
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            raise ValueError("request body must be JSON")
+        if not isinstance(data, dict):
+            raise ValueError("request body must be a JSON object")
+        return data
+
+    def _session_token(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except Exception:
+            return None
+        morsel = cookie.get("session")
+        return morsel.value if morsel else None
 
     def _user(self):
-        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
-        return db.user_for_token(token)
+        return db.user_for_token(self._session_token())
+
+    def _require_user(self):
+        user = self._user()
+        if not user:
+            self._error(401, "login first")
+        return user
+
+    def _cookie_header(self, token, max_age):
+        parts = [
+            f"session={token}",
+            "HttpOnly",
+            "Path=/",
+            f"Max-Age={max_age}",
+            "SameSite=Lax",
+        ]
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip()
+        if proto == "https":
+            parts.append("Secure")
+        return {"Set-Cookie": "; ".join(parts)}
+
+    def _auth_reply(self, token, user):
+        max_age = config.session_days * 86400
+        self._send_json(
+            200, {"user": _public_user(user)}, self._cookie_header(token, max_age)
+        )
+
+    def _ensure_sprite(self, user):
+        """Create the user's Sprite if needed and bring its agent to v2."""
+        name = user["sprite"]
+        if not name:
+            if db.sprite_count() >= config.max_sprites:
+                raise RuntimeError("Demo is full right now, please try later.")
+            name = sprite_name_for(user["name"], config.sprite_prefix)
+        sprites.ensure(name)
+        db.set_sprite(user["id"], name, "ready")
+        return name
+
+    # -- routing -----------------------------------------------------------
 
     def do_GET(self):
-        if self.path == "/":
-            self._send(200, PAGE.encode(), "text/html; charset=utf-8")
-        else:
-            self._send(404, {"error": "not found"})
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            if parsed.path == "/":
+                self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+            elif parsed.path == "/api/me":
+                self.me()
+            elif parsed.path == "/api/files":
+                self.list_files()
+            elif parsed.path == "/api/files/download":
+                self.download(query)
+            else:
+                self._error(404, "not found")
+        except Exception as exc:
+            self._handle_error(exc)
 
     def do_POST(self):
         try:
-            handler = {
-                "/login": self.login,
-                "/upload": self.upload,
-                "/ask": self.ask,
-            }.get(self.path)
+            parsed = urllib.parse.urlparse(self.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            routes = {
+                "/api/register": lambda: self.register(),
+                "/api/login": lambda: self.login(),
+                "/api/logout": lambda: self.logout(),
+                "/api/sprite/ensure": lambda: self.ensure_sprite(),
+                "/api/files/upload": lambda: self.upload(query),
+                "/api/files/delete": lambda: self.delete_file(),
+                "/api/ask": lambda: self.ask(),
+            }
+            handler = routes.get(parsed.path)
             if handler:
                 handler()
             else:
-                self._send(404, {"error": "not found"})
+                self._error(404, "not found")
         except Exception as exc:
-            self._send(500, {"error": str(exc)})
+            self._handle_error(exc)
+
+    def _handle_error(self, exc):
+        try:
+            if isinstance(exc, AuthError):
+                self._error(exc.status, str(exc))
+            elif isinstance(exc, TooLargeError):
+                self._error(413, str(exc))
+            elif isinstance(exc, FileNotFoundError):
+                self._error(404, str(exc) or "not found")
+            elif isinstance(exc, ValueError):
+                self._error(400, str(exc))
+            elif isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+                pass
+            else:
+                self._error(500, str(exc))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    # -- accounts ----------------------------------------------------------
+
+    def register(self):
+        data = self._body_json()
+        token, user = db.register(data.get("username"), data.get("password"))
+        self._auth_reply(token, user)
 
     def login(self):
-        name = self._body().get("name", "").strip()
-        if not name:
-            return self._send(400, {"error": "name required"})
-        token, user = db.login(name)
-        self._send(200, {"token": token, "sprite": user["sprite"]})
+        data = self._body_json()
+        token, user = db.login(data.get("username"), data.get("password"))
+        self._auth_reply(token, user)
 
-    def _ensure_sprite(self, user):
-        if user["sprite"]:
-            return user["sprite"]
-        if db.sprite_count() >= config.max_sprites:
-            raise RuntimeError("Demo is full right now, please try later.")
-        name = sprites.create(sprite_name_for(user["name"]))
-        db.set_sprite(user["id"], name)
-        return name
+    def logout(self):
+        self._body_bytes(MAX_JSON_BYTES)  # drain any body, usually empty
+        db.delete_session(self._session_token())
+        self._send_json(200, {"ok": True}, self._cookie_header("", 0))
 
-    def upload(self):
-        user = self._user()
+    def me(self):
+        user = self._require_user()
+        if user:
+            self._send_json(200, {"user": _public_user(user)})
+
+    # -- sprite and files ----------------------------------------------------
+
+    def ensure_sprite(self):
+        user = self._require_user()
         if not user:
-            return self._send(401, {"error": "login first"})
-        data = base64.b64decode(self._body()["zip_base64"])
-        if len(data) > config.max_upload_mb * 1024 * 1024:
-            return self._send(413, {"error": "zip too large"})
+            return
+        self._body_bytes(MAX_JSON_BYTES)
+        name = self._ensure_sprite(user)
+        self._send_json(200, {"sprite": name, "status": "ready"})
+
+    def list_files(self):
+        user = self._require_user()
+        if not user:
+            return
+        if not user["sprite"]:
+            return self._send_json(200, {"sprite": None, "files": []})
+        files = sprites.list_files(user["sprite"])
+        self._send_json(200, {"sprite": user["sprite"], "files": files})
+
+    def upload(self, query):
+        user = self._require_user()
+        if not user:
+            return
+        name = (query.get("name") or [""])[0]
+        if not name:
+            return self._error(400, "name query parameter required")
+        extract = (query.get("extract") or ["0"])[0].lower() in ("1", "true", "yes")
+        limit = config.max_upload_mb * 1024 * 1024
+        try:
+            data = self._body_bytes(limit)
+        except TooLargeError:
+            return self._error(
+                413, f"file too large, limit is {config.max_upload_mb} MB"
+            )
+        if not data:
+            return self._error(400, "empty upload")
         sprite = self._ensure_sprite(user)
-        result = sprites.upload(sprite, data)
-        self._send(200, {"sprite": sprite, "result": result})
+        result = sprites.upload_file(sprite, name, data, extract=extract)
+        self._send_json(
+            200,
+            {"sprite": sprite, "result": result, "files": sprites.list_files(sprite)},
+        )
+
+    def download(self, query):
+        user = self._require_user()
+        if not user:
+            return
+        if not user["sprite"]:
+            return self._error(404, "no sprite yet, upload a file first")
+        path = (query.get("path") or [""])[0]
+        if not path:
+            return self._error(400, "path query parameter required")
+        data = sprites.download_file(user["sprite"], path)
+        filename = os.path.basename(path.replace("\\", "/")) or "download"
+        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        ascii_name = filename.encode("ascii", "replace").decode().replace('"', "_")
+        disposition = (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{urllib.parse.quote(filename)}"
+        )
+        self._send(
+            200, data, content_type, {"Content-Disposition": disposition}
+        )
+
+    def delete_file(self):
+        user = self._require_user()
+        if not user:
+            return
+        if not user["sprite"]:
+            return self._error(404, "no sprite yet, upload a file first")
+        path = self._body_json().get("path")
+        if not path:
+            return self._error(400, "path required")
+        sprites.delete_file(user["sprite"], path)
+        self._send_json(
+            200, {"ok": True, "files": sprites.list_files(user["sprite"])}
+        )
+
+    # -- agent ---------------------------------------------------------------
 
     def ask(self):
-        user = self._user()
+        user = self._require_user()
         if not user:
-            return self._send(401, {"error": "login first"})
-        if not user["sprite"]:
-            return self._send(400, {"error": "upload a zip first"})
+            return
+        prompt = self._body_json().get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return self._error(400, "prompt required")
+        sprite = self._ensure_sprite(user)
         if not db.use_run(user["id"], config.max_runs_per_day):
-            return self._send(429, {"error": "daily run limit reached"})
-        self._send(200, sprites.ask(user["sprite"], self._body()["prompt"]))
+            return self._error(
+                429,
+                f"Daily limit reached: {config.max_runs_per_day} asks per "
+                "day. Please try again tomorrow.",
+            )
+        try:
+            result = sprites.ask(sprite, prompt)
+        except Exception:
+            db.refund_run(user["id"])
+            raise
+        self._send_json(200, result)
 
     def log_message(self, *args):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+
 if __name__ == "__main__":
-    print(f"Pocket Sprite on http://localhost:{config.port} "
-          f"({'mock' if sprites.mock else 'real'} sprites)")
-    HTTPServer(("0.0.0.0", config.port), Handler).serve_forever()
+    print(
+        f"Pocket Sprite on http://localhost:{config.port} "
+        f"({'mock' if sprites.mock else 'real'} sprites)"
+    )
+    Server(("0.0.0.0", config.port), Handler).serve_forever()

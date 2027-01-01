@@ -169,3 +169,17 @@ Cut list if time runs short, in order: gallery styling, PDF split, sample worksp
 - Which connector gives the smoothest model access from a Sprite? Verify during Phase 1 with a real call.
 - How does the API server best reach the agent service on a Sprite: public Sprite URL, proxy, or exec API? Pick the simplest that streams progress.
 - Sprite creation time: if it is slow, show a friendly "setting up your computer" state and pre-warm one demo Sprite.
+
+## Update, 1 January 2027 evening: redesign
+
+- Persistent accounts: username and password (scrypt hashed),
+  30 day HttpOnly cookie sessions, stored with the user to Sprite
+  mapping and status in SQLite on the Fly volume. Legacy name-only
+  users claim their account by registering with the same username.
+- File manager: upload, list, download and delete any file type
+  (25 MB cap), zip auto-extract optional, upload progress in UI.
+- Free OpenRouter models only, with a fallback list, because the
+  demo account has no credits. Daily run limit lowered to 10.
+- The agent has a general shell tool: scripts, installs, anything
+  on its isolated Sprite. New or changed files after a run are
+  returned as downloads in the response.

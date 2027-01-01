@@ -1,7 +1,9 @@
-"""The agent's file tools. Small, safe, and file-focused.
+"""The agent's tools. They run inside the user's own Sprite.
 
-Every tool works inside one workspace folder (the user's files on
-their Sprite) and returns a short human-readable result.
+File tools stay inside one workspace folder (the user's files) and
+return a short human-readable result. run_shell is intentionally
+unrestricted within the isolated Sprite, since it is the user's own
+machine, but it starts in the workspace.
 """
 import os
 import subprocess
@@ -13,8 +15,9 @@ TEXT_EXTS = {".txt", ".md", ".csv", ".json", ".log"}
 
 
 def _safe(workspace, name):
-    path = os.path.normpath(os.path.join(workspace, name))
-    if not path.startswith(os.path.abspath(workspace)):
+    base = os.path.abspath(workspace)
+    path = os.path.normpath(os.path.join(base, name))
+    if path != base and not path.startswith(base + os.sep):
         raise ValueError("path escapes the workspace")
     return path
 
@@ -123,6 +126,89 @@ def run_python(workspace, code, timeout=30):
     return out[:4000] or "(no output)"
 
 
+def run_shell(workspace, command, timeout=60):
+    """Run a shell command on this Sprite, starting in the workspace.
+
+    Unrestricted by design: this is the user's own isolated machine.
+    Timeout is capped at 120 seconds and output at 8000 chars.
+    """
+    if not command or not str(command).strip():
+        return "exit code: 2\n(no command given)"
+    try:
+        timeout = int(timeout)
+    except (TypeError, ValueError):
+        timeout = 60
+    timeout = max(1, min(timeout, 120))
+    try:
+        proc = subprocess.run(
+            ["/bin/bash", "-lc", str(command)],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+        header = f"exit code: {proc.returncode}\n"
+        out = (proc.stdout + proc.stderr).strip() or "(no output)"
+    except subprocess.TimeoutExpired as exc:
+        header = f"exit code: timeout after {timeout}s\n"
+        partial = exc.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors="replace")
+        out = partial.strip() or "(no output before timeout)"
+    return header + out[: 8000 - len(header)]
+
+
+def write_file(workspace, path, content):
+    """Write a text file in the workspace, creating folders as needed."""
+    full = _safe(workspace, path)
+    parent = os.path.dirname(full)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    text = content if isinstance(content, str) else str(content)
+    with open(full, "w") as fh:
+        fh.write(text)
+    return f"Wrote {len(text.encode())} bytes to {path}."
+
+
+def delete_file(workspace, path):
+    """Delete one file in the workspace."""
+    full = _safe(workspace, path)
+    if not os.path.exists(full):
+        return f"No such file: {path}"
+    if os.path.isdir(full):
+        return f"Not a file, not deleted: {path}"
+    os.remove(full)
+    return f"Deleted {path}."
+
+
+def snapshot(workspace):
+    """Map of relative path -> {size, mtime} for every workspace file."""
+    out = {}
+    for root, _dirs, files in os.walk(workspace):
+        for f in files:
+            full = os.path.join(root, f)
+            try:
+                out[os.path.relpath(full, workspace)] = {
+                    "size": os.path.getsize(full),
+                    "mtime": os.path.getmtime(full),
+                }
+            except OSError:
+                continue  # file vanished mid-walk, skip it
+    return out
+
+
+def changed_files(before, after):
+    """New or changed files between two snapshots, as [{path, size}]."""
+    out = []
+    for path in sorted(after):
+        old = before.get(path)
+        new = after[path]
+        if old is None or old["size"] != new["size"] or old["mtime"] != new["mtime"]:
+            out.append({"path": path, "size": new["size"]})
+    return out
+
+
 # name -> (function, one-line description for the model)
 TOOLS = {
     "list_files": (lambda ws, a: list_files(ws), "List all files with sizes"),
@@ -138,5 +224,23 @@ TOOLS = {
     "run_python": (
         lambda ws, a: run_python(ws, a["code"]),
         "Run a short Python script in the workspace",
+    ),
+    "run_shell": (
+        lambda ws, a: run_shell(
+            ws, a.get("command") or a.get("cmd") or "", a.get("timeout", 60)
+        ),
+        "Run a shell command on this computer, starting in the workspace",
+    ),
+    "write_file": (
+        lambda ws, a: write_file(
+            ws,
+            a.get("path") or a.get("name") or a.get("filename"),
+            a.get("content", a.get("text", "")),
+        ),
+        "Write a text file in the workspace",
+    ),
+    "delete_file": (
+        lambda ws, a: delete_file(ws, a.get("path") or a.get("name") or a.get("filename")),
+        "Delete a file in the workspace",
     ),
 }

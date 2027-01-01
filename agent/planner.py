@@ -5,25 +5,71 @@ results, and repeats until it answers. The model is reached through
 a Sprites connector: CONNECTOR_BASE_URL points at the connector
 gateway, and no API key exists on this machine.
 
+Only free models are used, never a paid fallback: the user has no
+OpenRouter credits. If a free model is rate limited or errors, the
+next free model in the list is tried.
+
 With no connector configured, a tiny keyword planner keeps the demo
 working offline for the common requests.
 """
 import json
 import os
+import urllib.error
 import urllib.request
 
-from agent.tools import TOOLS, list_files
+from agent.tools import TOOLS, changed_files, list_files, snapshot
 
-MAX_STEPS = 15
+AGENT_VERSION = "2"
+MAX_STEPS = 12  # small, to conserve free model quota
 CONNECTOR_BASE_URL = os.environ.get("CONNECTOR_BASE_URL", "")
-MODEL = os.environ.get("MODEL", "openai/gpt-4.1-mini")
+
+# Verified against the OpenRouter model list on 1 Jan 2027: all free,
+# all support tool calling. Order is preference; fallbacks on 429/404.
+DEFAULT_MODELS = [
+    "z-ai/glm-5.3:free",
+    "prime-intellect/intellect-4:free",
+    "google/gemma-4-31b-it:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+]
+
+
+def _parse_models():
+    """Model list from env: MODELS (comma list) wins, else MODEL first.
+
+    Non-free models are dropped so a stray env value can never spend
+    credits the user does not have.
+    """
+    listed = [m.strip() for m in os.environ.get("MODELS", "").split(",") if m.strip()]
+    if listed:
+        candidates = listed
+    else:
+        candidates = [os.environ.get("MODEL", "").strip() or DEFAULT_MODELS[0]]
+        candidates += DEFAULT_MODELS
+    models = []
+    for model in candidates:
+        if (model.endswith(":free") or model == "openrouter/free") and model not in models:
+            models.append(model)
+    return models or list(DEFAULT_MODELS)
+
+
+MODELS = _parse_models()
+MODEL = MODELS[0]
 
 SYSTEM = """You are Pocket Sprite, a friendly agent living on the user's
-personal computer. You help with their files using tools.
+personal computer. You have a full computer, not just file tools: you
+can run shell commands, install packages (pip install --user, or apt
+if sudo works), and write and run scripts in any language available.
+Use run_shell for anything the file tools do not cover. Files you
+create in the workspace are downloadable by the user, so prefer
+creating an output file for results (a report, a converted file, a
+zip) instead of only describing them in chat.
 Always use tools before claiming anything about the files. Never say
-you read or created something unless a tool result shows it. In your
-final answer, quote the actual content or result the user asked for.
+you read or created something unless a tool result shows it. Check
+your work with a tool before finishing, for example list the files
+or read the output back. In your final answer, name the output files
+you created and quote the actual result the user asked for.
 Keep it short and friendly."""
+
 
 # Tool schemas for the model, one per tool in agent/tools.py.
 def _tool(name, description, properties=None, required=None):
@@ -54,27 +100,77 @@ TOOL_SCHEMAS = [
           {"name": {"type": "string"}}, ["name"]),
     _tool("run_python", "Run a short Python script in the workspace",
           {"code": {"type": "string"}}, ["code"]),
+    _tool("run_shell",
+          "Run a shell command on this computer, starting in the "
+          "workspace. Can install packages and run any program. "
+          "Timeout in seconds, max 120.",
+          {"command": {"type": "string"},
+           "timeout": {"type": "integer"}}, ["command"]),
+    _tool("write_file", "Write a text file in the workspace",
+          {"path": {"type": "string"},
+           "content": {"type": "string"}}, ["path", "content"]),
+    _tool("delete_file", "Delete a file in the workspace",
+          {"path": {"type": "string"}}, ["path"]),
 ]
 
 
-def _ask_model(messages):
-    req = urllib.request.Request(
-        f"{CONNECTOR_BASE_URL}/chat/completions",
-        data=json.dumps({
-            "model": MODEL,
-            "messages": messages,
-            "tools": TOOL_SCHEMAS,
-            "max_tokens": 1000,
-        }).encode(),
-        headers={"Content-Type": "application/json"},  # no key: connector adds it
-        method="POST",
+def _ask_model(messages, models=None):
+    """Ask the model, trying each free model in turn.
+
+    Returns (message, model_used). Raises RuntimeError if every free
+    model fails, for example all of them rate limited.
+    """
+    errors = []
+    for model in models or MODELS:
+        req = urllib.request.Request(
+            f"{CONNECTOR_BASE_URL}/chat/completions",
+            data=json.dumps({
+                "model": model,
+                "messages": messages,
+                "tools": TOOL_SCHEMAS,
+                "max_tokens": 2000,
+            }).encode(),
+            headers={"Content-Type": "application/json"},  # no key: connector adds it
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            # 429 rate limit, 404 unknown model, 5xx provider trouble,
+            # and any other HTTP error: try the next free model.
+            detail = exc.read().decode(errors="replace")[:300] if exc.fp else ""
+            errors.append(f"{model}: HTTP {exc.code} {detail}".strip())
+            continue
+        except Exception as exc:  # network error, timeout, bad JSON
+            errors.append(f"{model}: {exc}")
+            continue
+        if isinstance(data, dict) and data.get("error"):
+            err = data["error"]
+            detail = err.get("message", err) if isinstance(err, dict) else err
+            errors.append(f"{model}: {detail}")
+            continue
+        try:
+            message = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError):
+            errors.append(f"{model}: unexpected response {str(data)[:200]}")
+            continue
+        if isinstance(message, dict):
+            return message, model
+        errors.append(f"{model}: unexpected message {str(message)[:200]}")
+    raise RuntimeError(
+        "All free models failed, most likely a free model rate limit. "
+        "Wait a bit and try again. Tried: " + "; ".join(errors)
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return json.loads(resp.read())["choices"][0]["message"]
 
 
 def _keyword_plan(prompt):
     """Offline fallback so the demo never hard-fails."""
+    text = prompt.strip()
+    if text.lower().startswith("run:"):
+        command = text[4:].strip()
+        if command:
+            return [("run_shell", {"command": command})]
     p = prompt.lower()
     if "gallery" in p:
         return [("make_gallery", {})]
@@ -87,46 +183,95 @@ def _keyword_plan(prompt):
     return [("list_files", {})]
 
 
+def _parse_args(call):
+    """Tool arguments as a dict, or None if they are malformed."""
+    raw = (call.get("function") or {}).get("arguments")
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    try:
+        args = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return args if isinstance(args, dict) else None
+
+
 def run_agent(workspace, prompt):
-    """Run one request. Returns {steps: [...], summary: str}."""
+    """Run one request.
+
+    Returns {steps, summary, outputs: [{path, size}], model}, where
+    outputs are the files created or changed during the run and model
+    is the free model that answered, or "offline".
+    """
     steps = []
+    before = snapshot(workspace)
+
+    def finish(summary, model):
+        outputs = [
+            item for item in changed_files(before, snapshot(workspace))
+            if os.path.basename(item["path"]) != "upload.b64"
+            and "__pycache__" not in item["path"].split(os.sep)
+        ]
+        return {"steps": steps, "summary": summary,
+                "outputs": outputs, "model": model}
 
     def run_tool(name, args):
-        fn, _desc = TOOLS[name]
-        try:
-            result = fn(workspace, args)
-        except Exception as exc:
-            result = f"Error: {exc}. Check argument names and retry."
+        if name not in TOOLS:
+            result = f"Unknown tool: {name}. Pick one of: {', '.join(TOOLS)}."
+        else:
+            fn, _desc = TOOLS[name]
+            try:
+                result = fn(workspace, args)
+            except Exception as exc:
+                result = f"Error: {exc}. Check argument names and retry."
+            if not isinstance(result, str):
+                result = str(result)
         steps.append({"tool": name, "args": args, "result": result})
         return result
 
     if not CONNECTOR_BASE_URL:
         for name, args in _keyword_plan(prompt):
             run_tool(name, args)
-        return {"steps": steps, "summary": steps[-1]["result"]}
+        return finish(steps[-1]["result"], "offline")
 
     messages = [
         {"role": "system", "content": SYSTEM},
         {"role": "user",
          "content": f"Files:\n{list_files(workspace)}\n\nRequest: {prompt}"},
     ]
+    model_used = MODEL
+    models = list(MODELS)
+    nudged = False
     for _ in range(MAX_STEPS):
-        message = _ask_model(messages)
+        message, model_used = _ask_model(messages, models)
+        # Stick with the model that worked, to spare free quota.
+        models = [model_used] + [m for m in models if m != model_used]
         messages.append(message)
         calls = message.get("tool_calls") or []
         if not calls:
-            if not steps:  # must touch the files before answering
+            if not steps and not nudged:  # must touch the files before answering
+                nudged = True
                 messages.append({"role": "user", "content":
                     "Run the right tool first, then answer from its result."})
                 continue
-            return {"steps": steps, "summary": (message.get("content") or "")[:1000]}
-        for call in calls:
-            name = call["function"]["name"]
-            args = json.loads(call["function"].get("arguments") or "{}")
-            result = run_tool(name, args) if name in TOOLS else "Unknown tool."
+            content = message.get("content") or ""
+            if not isinstance(content, str):
+                content = json.dumps(content)
+            return finish(content[:1000], model_used)
+        for index, call in enumerate(calls):
+            if not isinstance(call, dict):
+                call = {}
+            name = (call.get("function") or {}).get("name") or ""
+            args = _parse_args(call)
+            if args is None:
+                result = "Error: tool arguments were not valid JSON. Retry with a JSON object."
+                steps.append({"tool": name, "args": {}, "result": result})
+            else:
+                result = run_tool(name, args)
             messages.append({
                 "role": "tool",
-                "tool_call_id": call["id"],
+                "tool_call_id": call.get("id") or f"call_{index}",
                 "content": result,
             })
-    return {"steps": steps, "summary": "Stopped after the step limit."}
+    return finish("Stopped after the step limit.", model_used)
