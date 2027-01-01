@@ -67,7 +67,10 @@ def run_agent(workspace, prompt):
 
     def run_tool(name, args):
         fn, _desc = TOOLS[name]
-        result = fn(workspace, args)
+        try:
+            result = fn(workspace, args)
+        except Exception as exc:
+            result = f"Error: {exc}. Check argument names and retry."
         steps.append({"tool": name, "result": result})
         return result
 
