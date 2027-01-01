@@ -126,7 +126,7 @@ def run_python(workspace, code, timeout=30):
 # name -> (function, one-line description for the model)
 TOOLS = {
     "list_files": (lambda ws, a: list_files(ws), "List all files with sizes"),
-    "unzip": (lambda ws, a: unzip(ws, a["zip_name"]), "Unzip an uploaded zip"),
+    "unzip": (lambda ws, a: unzip(ws, a.get("zip_name") or a.get("filename") or a.get("name") or "upload.zip"), "Unzip an uploaded zip"),
     "make_zip": (lambda ws, a: make_zip(ws), "Zip everything into results.zip"),
     "merge_pdfs": (lambda ws, a: merge_pdfs(ws), "Merge all PDFs into merged.pdf"),
     "resize_images": (
@@ -134,7 +134,7 @@ TOOLS = {
         "Resize images to a max width",
     ),
     "make_gallery": (lambda ws, a: make_gallery(ws), "Build gallery.html from photos"),
-    "read_text": (lambda ws, a: read_text(ws, a["name"]), "Read a text file"),
+    "read_text": (lambda ws, a: read_text(ws, a.get("name") or a.get("filename") or a.get("path")), "Read a text file"),
     "run_python": (
         lambda ws, a: run_python(ws, a["code"]),
         "Run a short Python script in the workspace",
