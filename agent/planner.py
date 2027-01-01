@@ -87,11 +87,19 @@ def run_agent(workspace, prompt):
         reply = _ask_model(messages)
         messages.append({"role": "assistant", "content": reply})
         try:
-            action = json.loads(reply)
-        except json.JSONDecodeError:
+            start, end = reply.index("{"), reply.rindex("}") + 1
+            action = json.loads(reply[start:end])
+        except (ValueError, json.JSONDecodeError):
             return {"steps": steps, "summary": reply[:500]}
-        if "done" in action:
-            return {"steps": steps, "summary": action["done"]}
-        result = run_tool(action["tool"], action.get("args", {}))
+        if "done" in action or "summary" in action:
+            return {"steps": steps,
+                    "summary": action.get("done") or action["summary"]}
+        tool = action.get("tool") or action.get("action")
+        if tool not in TOOLS:
+            messages.append({"role": "user", "content":
+                "Reply with one JSON object: {\"tool\": name, \"args\": {...}} "
+                "or {\"done\": \"...\"}"})
+            continue
+        result = run_tool(tool, action.get("args", {}))
         messages.append({"role": "user", "content": f"Tool result:\n{result}"})
     return {"steps": steps, "summary": "Stopped after the step limit."}
