@@ -78,15 +78,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(data) > config.max_upload_mb * 1024 * 1024:
             return self._send(413, {"error": "zip too large"})
         sprite = self._ensure_sprite(user)
-        if sprites.mock:  # real mode uploads through the agent service
-            path = os.path.join(sprites.workspace(sprite), "upload.zip")
-            with open(path, "wb") as fh:
-                fh.write(data)
-            from agent.tools import unzip
-
-            result = unzip(sprites.workspace(sprite), "upload.zip")
-        else:
-            result = "Uploaded."
+        result = sprites.upload(sprite, data)
         self._send(200, {"sprite": sprite, "result": result})
 
     def ask(self):
