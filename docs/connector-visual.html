@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a Sprites connector works</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,system-ui,sans-serif;background:#0f1220;color:#eef0ff;padding:18px 14px 44px;line-height:1.45}
+h1{font-size:26px;margin-bottom:4px}.sub{color:#aab0d8;margin-bottom:16px}
+h2{font-size:19px;margin:26px 0 10px;color:#ffd166}
+.card{background:#1a1e35;border:1px solid #2c3260;border-radius:14px;padding:14px;margin-bottom:10px}
+.box{border-radius:12px;padding:13px;text-align:center;font-weight:700}
+.sprite{background:#6b3fa0}.gate{background:#31518f}.prov{background:#8f5a31}.bad{background:#7a2e35}.good{background:#2e5e4e}
+.arrow{text-align:center;color:#8f96c9;font-size:22px;padding:3px 0}
+.arrow small{display:block;font-size:12.5px;color:#c6cbf2}
+.key{font-size:30px;text-align:center;padding:4px}
+code{background:#0b0e1c;border:1px solid #2c3260;border-radius:8px;padding:2px 6px;font-size:13px;word-break:break-all}
+pre{background:#0b0e1c;border:1px solid #2c3260;border-radius:10px;padding:11px;font-size:12.5px;overflow-x:auto;white-space:pre-wrap;word-break:break-word}
+button{background:#ffd166;color:#191c33;border:0;border-radius:999px;padding:10px 16px;font-weight:700;font-size:15px;width:100%;margin:8px 0}
+#stage{min-height:120px}
+.stepnum{color:#ffd166;font-weight:700}
+ul{padding-left:18px}li{margin:5px 0}small{color:#aab0d8}
+.vs{display:grid;grid-template-columns:1fr;gap:10px}
+</style></head><body>
+<h1>🔌 The Sprites connector, visualised</h1>
+<p class="sub">The one-line idea: the agent uses the API, but the key never enters its computer.</p>
+
+<h2>Tap through one request</h2>
+<div class="card" id="stage"></div>
+<button id="next" onclick="advance()">Start: user asks a question</button>
+<button onclick="reset()" style="background:#262c52;color:#eef0ff">Reset</button>
+
+<h2>The whole picture</h2>
+<div class="box sprite">💻 User's Sprite<br><small>agent + files · NO key inside</small></div>
+<div class="arrow">↓<small>1. “Hey gateway, call the model for me”<br>request has no key attached</small></div>
+<div class="box gate">🛡️ Sprites connector gateway<br><small>Fly holds the key here, outside the Sprite</small></div>
+<div class="key">🔑</div>
+<div class="arrow">↓<small>2. Gateway adds the key and forwards</small></div>
+<div class="box prov">🧠 Model provider<br><small>sees a normal authenticated API call</small></div>
+<div class="arrow">↓<small>3. Answer travels back the same way</small></div>
+<div class="box sprite">💻 Agent gets the answer<br><small>and runs tools on the user's files</small></div>
+
+<h2>What the agent code looks like</h2>
+<div class="card">
+<p>Normal app, key in your code's environment:</p>
+<pre>POST https://api.provider.com/chat
+Authorization: Bearer sk-...real-key...</pre>
+<p style="margin-top:10px">On a Sprite with a connector:</p>
+<pre>POST https://gateway.sprites.dev/connector/chat
+(no Authorization header at all)</pre>
+<p><small>Same request body. The gateway recognises which Sprite is calling, attaches the right key, and forwards it. Exact gateway address depends on the connector we pick.</small></p>
+</div>
+
+<h2>Why Fly insists on this</h2>
+<div class="vs">
+<div class="card"><b>😬 Without a connector</b>
+<ul><li>Key sits in the Sprite's environment</li><li>Agent runs code and shell commands</li><li>One <code>printenv</code> and the key leaks</li><li>A clever prompt can talk the agent into revealing it</li></ul></div>
+<div class="card"><b>😌 With a connector</b>
+<ul><li>Key lives in Fly's gateway, outside</li><li><code>printenv</code> shows nothing secret</li><li>Agent cannot leak what it cannot see</li><li>We can revoke or rotate the key centrally</li></ul></div>
+</div>
+
+<h2>For Pocket Sprite specifically</h2>
+<div class="card"><ul>
+<li>We put <b>one</b> model key in the connector, once.</li>
+<li>Every user's Sprite agent calls through the gateway. No user ever sees or brings a key.</li>
+<li>Our rate limits in the main app stop abuse, since all usage is on our key.</li>
+<li>If a Sprite is compromised, the damage stops at that user's files. The key is safe.</li>
+</ul></div>
+
+<script>
+const steps=[
+["Step 1 of 5","👤 User asks: “Merge all my PDFs.”","The request lands on the agent running inside that user's Sprite."],
+["Step 2 of 5","🧠 Agent needs to think.","It prepares a model request: the question plus the file list. Notice: no API key anywhere in it."],
+["Step 3 of 5","🛡️ Request goes to the connector gateway.","The gateway knows this Sprite belongs to our app. It takes our key from its vault and attaches it."],
+["Step 4 of 5","🧠 Model provider answers.","To the provider it looks like an ordinary authenticated call. The answer returns through the gateway."],
+["Step 5 of 5","💻 Agent does the work.","It merges the PDFs on the Sprite and reports back: “Done, 6 PDFs merged.” The key was never on the machine."]
+];
+let i=-1;
+const stage=document.getElementById('stage'),btn=document.getElementById('next');
+function show(){ if(i<0){stage.innerHTML='<p>Press the button and follow one request from question to answer.</p>';btn.textContent='Start: user asks a question';return;}
+ const s=steps[i];stage.innerHTML='<p class="stepnum">'+s[0]+'</p><p style="font-size:18px;margin:6px 0"><b>'+s[1]+'</b></p><p>'+s[2]+'</p>';
+ btn.textContent=i<steps.length-1?'Next step':'Done. Tap Reset to replay';}
+function advance(){ if(i<steps.length-1){i++;show();} }
+function reset(){ i=-1;show(); }
+show();
+</script>
+</body></html>

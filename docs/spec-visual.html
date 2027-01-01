@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Sprite, the plan</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,system-ui,sans-serif;background:#0f1220;color:#eef0ff;padding:18px 14px 40px;line-height:1.45}
+h1{font-size:28px;margin:6px 0 4px}
+.sub{color:#aab0d8;font-size:15px;margin-bottom:16px}
+h2{font-size:19px;margin:26px 0 10px;color:#ffd166}
+.card{background:#1a1e35;border:1px solid #2c3260;border-radius:14px;padding:14px;margin-bottom:10px}
+.big{font-size:17px}
+.chip{display:inline-block;background:#262c52;border-radius:999px;padding:5px 11px;margin:3px 3px 3px 0;font-size:13px}
+.flow{display:flex;flex-direction:column;gap:0}
+.step{display:flex;gap:12px;align-items:flex-start}
+.num{flex:0 0 30px;height:30px;border-radius:50%;background:#ffd166;color:#191c33;font-weight:700;display:flex;align-items:center;justify-content:center}
+.line{width:2px;height:18px;background:#3a4176;margin-left:14px}
+.box{border-radius:12px;padding:12px;text-align:center;font-weight:600}
+.user{background:#2e5e4e}.app{background:#31518f}.sprite{background:#6b3fa0}.model{background:#8f5a31}.db{background:#444a6b}
+.arrow{text-align:center;color:#8f96c9;font-size:20px;padding:2px 0}
+.arrow small{display:block;font-size:12px;color:#aab0d8}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid .card{margin:0}
+.grid b{display:block;margin-bottom:4px}
+ul{padding-left:18px}li{margin:5px 0}
+.warn{border-color:#8f5a31;background:#2a2118}
+.phase b{color:#ffd166}
+small{color:#aab0d8}
+</style></head><body>
+<h1>🧦 Pocket Sprite</h1>
+<p class="sub">Your own little computer in the cloud, for your files.<br>Fly.io Hack-mas · deadline 2 Jan, 1:30 PM IST</p>
+
+<div class="card big">Upload a zip once. Then just ask in plain words. An agent living on <b>your personal Sprite</b> does the work on your files and hands back the result.</div>
+<div>
+<span class="chip">“Make a gallery from these photos”</span>
+<span class="chip">“Merge all the PDFs”</span>
+<span class="chip">“Black and white filter on the portraits”</span>
+<span class="chip">“Resize every image to 800px”</span>
+<span class="chip">“Summarise this folder”</span>
+</div>
+
+<h2>How it feels</h2>
+<div class="flow">
+<div class="step"><div class="num">1</div><div><b>Sign in</b><br><small>Google or GitHub</small></div></div><div class="line"></div>
+<div class="step"><div class="num">2</div><div><b>Upload a zip</b><br><small>First upload creates your personal Sprite</small></div></div><div class="line"></div>
+<div class="step"><div class="num">3</div><div><b>Ask in plain language</b><br><small>Or tap a suggestion chip</small></div></div><div class="line"></div>
+<div class="step"><div class="num">4</div><div><b>Watch it work live</b><br><small>“Unzipping 42 files… Building gallery… Done”</small></div></div><div class="line"></div>
+<div class="step"><div class="num">5</div><div><b>Preview and download</b><br><small>Come back tomorrow, your files are still there</small></div></div>
+</div>
+
+<h2>C4 Level 1 · The big picture</h2>
+<div class="box user">👤 User</div>
+<div class="arrow">↓<small>signs in, uploads, asks</small></div>
+<div class="box app">🌐 Pocket Sprite web app<br><small>the front door</small></div>
+<div class="arrow">↓<small>creates and talks to</small></div>
+<div class="box sprite">💻 Your personal Sprite<br><small>agent + your files, persistent</small></div>
+<div class="arrow">↓<small>model calls via connector, key stays off the Sprite</small></div>
+<div class="box model">🧠 Model provider</div>
+
+<h2>C4 Level 2 · The big boxes</h2>
+<div class="grid">
+<div class="card"><b>🖥️ Web UI</b><small>Upload, chat, live activity feed, preview, download</small></div>
+<div class="card"><b>🚦 API server</b><small>Auth, rate limits, creates Sprites, routes requests</small></div>
+<div class="card"><b>🗄️ Database</b><small>Users, who owns which Sprite, usage counts</small></div>
+<div class="card"><b>💻 User Sprite</b><small>Agent service, file tools, your files forever</small></div>
+</div>
+
+<h2>C4 Level 3 · Inside the boxes</h2>
+<div class="card"><b>API server</b>
+<ul><li>Auth check on every request</li><li>Rate limiter before expensive work</li><li>Sprite manager: create, remember, wake</li><li>Router: send request, stream progress back</li></ul></div>
+<div class="card"><b>Agent on the Sprite</b>
+<ul><li>Planner loop: think, call a tool, repeat</li><li>Fixed safe toolset, no random internet</li><li>Progress reporter for the activity feed</li><li>Result packager for preview and download</li></ul></div>
+
+<h2>The agent's tools</h2>
+<div>
+<span class="chip">list files</span><span class="chip">unzip / zip</span><span class="chip">run Python</span>
+<span class="chip">merge PDFs</span><span class="chip">resize images</span><span class="chip">convert images</span>
+<span class="chip">make gallery</span><span class="chip">read text</span>
+</div>
+<p><small>Small and file-focused. Python is the escape hatch for anything smart.</small></p>
+
+<h2>Rate limits, no spam</h2>
+<div class="card"><ul>
+<li>One Sprite per user</li>
+<li>Global cap, about 50 Sprites, then a friendly “demo full”</li>
+<li>Upload cap about 50 MB</li>
+<li>About 20 agent runs per user per day, 15 steps per run</li>
+<li>Worst case: a user messes up only their own files. Checkpoints roll back.</li>
+</ul></div>
+
+<div class="card warn"><b>⚠️ One rule-shaped decision</b><br>
+Hack-mas says the agent must run <b>on a Sprite</b> and use a <b>connector</b>. So the brain lives on each user's Sprite, our app is just the front door, and the model key stays in the connector, never on the Sprite. Users still bring no tokens.</div>
+
+<h2>Build plan</h2>
+<div class="card phase"><b>Phase 1 · Skeleton</b><br><small>Sign-in, upload, create Sprite, agent lists files. End to end working.</small></div>
+<div class="card phase"><b>Phase 2 · The agent</b><br><small>Model via connector, full toolset, live feed, preview and download.</small></div>
+<div class="card phase"><b>Phase 3 · Demo polish</b><br><small>Suggestion chips, sample zip for judges, limits on, submit before deadline.</small></div>
+
+<h2>Needed from you</h2>
+<div class="card"><ul>
+<li>Create empty public GitHub repo: <b>pocket-sprite</b></li>
+<li>Fly.io account access</li>
+<li>Model key for the connector</li>
+<li>Sign-in: Google, GitHub, or both</li>
+<li>Okay on the name Pocket Sprite</li>
+</ul></div>
+</body></html>
