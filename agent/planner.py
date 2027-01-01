@@ -20,7 +20,7 @@ MODEL = os.environ.get("MODEL", "gpt-4o-mini")
 
 SYSTEM = """You are Pocket Sprite, a friendly agent living on the user's
 personal computer. You help with their files using tools.
-Reply with ONE JSON object per turn, nothing else:
+Reply with ONE JSON object per turn, nothing else. You must run a tool before claiming anything about the files; never say you read or created something unless a tool result shows it. In the done summary, quote the actual content or result the user asked for.
 {"tool": "<name>", "args": {...}} to run a tool, or
 {"done": "<short friendly summary>"} when finished.
 Tools (use exactly these argument names):
