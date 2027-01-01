@@ -51,13 +51,16 @@ def _safe(workspace, name):
 
 def list_files(workspace):
     files = visible_files(workspace)
-    out = [
+    if not files:
+        return "0 files total. (empty)"
+    out = [f"{len(files)} files total:"]
+    out += [
         f"{rel} ({os.path.getsize(os.path.join(workspace, rel))} bytes)"
         for rel in files[:100]
     ]
     if len(files) > 100:
-        out.append(f"... and {len(files) - 100} more files")
-    return cap("\n".join(out) or "(empty)")
+        out.append(f"... and {len(files) - 100} more files not listed")
+    return cap("\n".join(out), 8000)
 
 
 def unzip(workspace, zip_name):
@@ -86,78 +89,224 @@ def make_zip(workspace, zip_name="results.zip"):
     return f"Zipped {count} files into {zip_name}."
 
 
-def inspect_pdfs(workspace, names=None):
-    """One call: pages and first text of each PDF, capped.
+def pdf_names(workspace):
+    """All visible PDFs, sorted. Index in this list is the file number."""
+    return [f for f in visible_files(workspace)
+            if f.lower().endswith(".pdf")]
 
-    Scanned PDFs are flagged as no-text and corrupt ones as corrupt,
-    so the agent can ask the user instead of trying OCR.
+
+def pdf_inventory(workspace, names=None):
+    """Numbered inventory of PDFs: pages, flags, first text.
+
+    Numbers are 1-based positions in pdf_names(workspace) so the model
+    can select by number instead of transcribing long filenames.
     """
     from pypdf import PdfReader
 
+    all_pdfs = pdf_names(workspace)
     if names:
-        pdfs = [str(n) for n in names]
+        wanted = [str(n) for n in names]
     else:
-        pdfs = [f for f in visible_files(workspace)
-                if f.lower().endswith(".pdf")]
-    if not pdfs:
-        return "No PDFs found."
-    lines = []
-    for name in pdfs[:20]:
+        wanted = all_pdfs
+    out = []
+    for name in wanted:
+        item = {"index": (all_pdfs.index(name) + 1
+                          if name in all_pdfs else None),
+                "name": name, "pages": None, "flag": "", "text": ""}
         try:
             reader = PdfReader(_safe(workspace, name))
             if reader.is_encrypted:
-                lines.append(f"{name}: encrypted, cannot read")
-                continue
+                try:
+                    opened = reader.decrypt("")
+                except Exception:
+                    opened = 0
+                if not opened:
+                    item["flag"] = "encrypted"
+                    out.append(item)
+                    continue
+            item["pages"] = len(reader.pages)
             text = ""
             for page in reader.pages[:3]:
                 text += " " + (page.extract_text() or "")
                 if len(text) > 300:
                     break
-            text = " ".join(text.split())[:300]
-            if text:
-                lines.append(f"{name} ({len(reader.pages)} pages): {text}")
-            else:
-                lines.append(
-                    f"{name} ({len(reader.pages)} pages): "
-                    "no text layer, likely scanned"
-                )
+            item["text"] = " ".join(text.split())[:300]
+            if not item["text"]:
+                item["flag"] = "no text layer, likely scanned"
+        except FileNotFoundError:
+            item["flag"] = "not found"
         except Exception as exc:
-            lines.append(f"{name}: corrupt or unreadable ({type(exc).__name__})")
-    if len(pdfs) > 20:
-        lines.append(f"... and {len(pdfs) - 20} more PDFs not inspected")
-    return cap("\n".join(lines), 6000)
+            item["flag"] = f"corrupt or unreadable ({type(exc).__name__})"
+        out.append(item)
+    return out
 
 
-def merge_pdfs(workspace, files=None, out_name="merged.pdf"):
-    """Merge an explicit list of PDFs (or all PDFs if none given)."""
+def inspect_pdfs(workspace, names=None):
+    """Complete numbered inventory first, snippets as budget allows.
+
+    Never silently truncates: the header states the total, every PDF
+    up to 100 gets a line, and anything beyond is called out.
+    """
+    inventory = pdf_inventory(workspace, names)
+    if not inventory:
+        return "0 PDFs total. No PDFs found."
+    total = len(pdf_names(workspace)) if not names else len(inventory)
+    header = (f"{total} PDFs total. Refer to files by number like [3] "
+              "or exact name.")
+    shown = inventory[:100]
+    lines = [header]
+    for item in shown:
+        label = f"[{item['index']}]" if item["index"] else "[?]"
+        if item["pages"] is not None:
+            line = f"{label} {item['name']} ({item['pages']} pages)"
+        else:
+            line = f"{label} {item['name']}"
+        if item["flag"]:
+            line += f": {item['flag']}"
+        lines.append(line)
+    if len(inventory) > 100:
+        lines.append(
+            f"... and {len(inventory) - 100} more PDFs beyond the "
+            "first 100, ask for a narrower inspection")
+    # Snippets only with leftover budget, so the inventory itself
+    # is never crowded out.
+    budget = 8000 - len("\n".join(lines))
+    for i, item in enumerate(shown):
+        if budget <= 0:
+            break
+        if item["text"]:
+            snippet = ": " + item["text"][:200]
+            if len(snippet) <= budget:
+                lines[i + 1] += snippet
+                budget -= len(snippet)
+    return cap("\n".join(lines), 8000)
+
+
+def resolve_pdf_selection(workspace, files=None, file_numbers=None):
+    """Resolve names and/or inventory numbers to PDF names.
+
+    Returns (names, problems): names deduped in selection order,
+    problems describes duplicates and unknown numbers.
+    """
+    all_pdfs = pdf_names(workspace)
+    picked = []
+    problems = []
+
+    def add(name, label):
+        if name in picked:
+            problems.append(f"duplicate skipped: {label}")
+        else:
+            picked.append(name)
+
+    for entry in files or []:
+        if isinstance(entry, int) or (
+                isinstance(entry, str)
+                and entry.strip().strip("[]#").isdigit()):
+            number = int(str(entry).strip().strip("[]#"))
+            if 1 <= number <= len(all_pdfs):
+                add(all_pdfs[number - 1], f"[{number}] {all_pdfs[number - 1]}")
+            else:
+                problems.append(f"unknown file number: [{number}]")
+        else:
+            add(str(entry), str(entry))
+    for entry in file_numbers or []:
+        try:
+            number = int(entry)
+        except (TypeError, ValueError):
+            problems.append(f"unknown file number: {entry}")
+            continue
+        if 1 <= number <= len(all_pdfs):
+            add(all_pdfs[number - 1], f"[{number}] {all_pdfs[number - 1]}")
+        else:
+            problems.append(f"unknown file number: [{number}]")
+    return picked, problems
+
+
+def merge_pdfs(workspace, files=None, out_name="merged.pdf",
+               file_numbers=None):
+    """Merge selected PDFs and return a verified receipt.
+
+    Partial merge: encrypted, corrupt or missing files are excluded
+    with reasons instead of aborting everything. The written output
+    is re-read and its page count checked against the input sum.
+    """
     from pypdf import PdfReader, PdfWriter
 
-    if files:
-        pdfs = [str(f) for f in files]
+    if files or file_numbers:
+        pdfs, problems = resolve_pdf_selection(
+            workspace, files, file_numbers)
     else:
-        pdfs = [f for f in visible_files(workspace)
-                if f.lower().endswith(".pdf") and f != out_name]
-    if not pdfs:
-        return "No PDFs found to merge."
+        pdfs = [f for f in pdf_names(workspace) if f != out_name]
+        problems = []
+    excluded = list(problems)
+    if out_name in pdfs:
+        pdfs.remove(out_name)
+        excluded.append(f"output file excluded as input: {out_name}")
+    # Requested means distinct candidate files: duplicates and the
+    # output itself do not inflate the denominator.
+    requested = len(pdfs) + sum(
+        1 for p in problems if p.startswith("unknown"))
+    if not pdfs and not excluded:
+        return ("Verified receipt: merged 0 of 0 requested PDFs. "
+                "No PDFs found to merge, no output created.")
     writer = PdfWriter()
-    merged = []
+    included = []  # (name, pages)
     for pdf in pdfs:
         path = _safe(workspace, pdf)
         if not os.path.isfile(path):
-            return f"Not found, nothing merged: {pdf}"
+            excluded.append(f"{pdf} (not found)")
+            continue
         try:
             reader = PdfReader(path)
             if reader.is_encrypted:
-                return f"Encrypted, nothing merged: {pdf}"
+                try:
+                    opened = reader.decrypt("")
+                except Exception:
+                    opened = 0
+                if not opened:
+                    excluded.append(f"{pdf} (encrypted)")
+                    continue
+            pages = len(reader.pages)
             for page in reader.pages:
                 writer.add_page(page)
         except Exception as exc:
-            return f"Could not read {pdf} ({type(exc).__name__}), nothing merged."
-        merged.append(pdf)
-    with open(_safe(workspace, out_name), "wb") as fh:
+            excluded.append(
+                f"{pdf} (corrupt or unreadable, {type(exc).__name__})")
+            continue
+        included.append((pdf, pages))
+    input_pages = sum(pages for _name, pages in included)
+    if not included:
+        return cap(
+            f"Verified receipt: merged 0 of {requested} requested PDFs "
+            f"into {out_name}. No output created. "
+            f"Excluded: {'; '.join(excluded) or 'none'}.", 6000)
+    out_path = _safe(workspace, out_name)
+    parent = os.path.dirname(out_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(out_path, "wb") as fh:
         writer.write(fh)
-    return cap(f"Merged {len(merged)} PDFs into {out_name}: "
-               + ", ".join(merged))
+    try:
+        output_pages = len(PdfReader(out_path).pages)
+    except Exception:
+        output_pages = None
+    inventory = {item["name"]: item["index"]
+                 for item in pdf_inventory(workspace)}
+    included_text = "; ".join(
+        (f"[{inventory[name]}] " if inventory.get(name) else "")
+        + f"{name} ({pages} pages)"
+        for name, pages in included)
+    receipt = (
+        f"Verified receipt: merged {len(included)} of {requested} "
+        f"requested PDFs into {out_name}. "
+        f"Output pages: {output_pages} (input pages: {input_pages}). "
+        f"Included: {included_text}. "
+        f"Excluded: {'; '.join(excluded) if excluded else 'none'}.")
+    if output_pages != input_pages:
+        receipt += (
+            " WARNING: output page count does not match input pages, "
+            "the merge did not verify.")
+    return cap(receipt, 6000)
 
 
 def resize_images(workspace, width=800):
@@ -311,8 +460,9 @@ TOOLS = {
             ws,
             a.get("files") or a.get("pdfs") or a.get("names"),
             a.get("output") or a.get("out_name") or "merged.pdf",
+            a.get("file_numbers") or a.get("numbers"),
         ),
-        "Merge an explicit list of PDFs into one output PDF",
+        "Merge PDFs selected by inventory number or name, verified receipt",
     ),
     "resize_images": (
         lambda ws, a: resize_images(ws, int(a.get("width", 800))),

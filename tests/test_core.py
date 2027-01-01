@@ -194,9 +194,12 @@ def test_inspect_and_merge_subset():
     assert "pharmacy-bill.pdf (1 pages)" in info, info
     assert "broken.pdf: corrupt" in info, info
     out = merge_pdfs(ws, ["pharmacy-bill.pdf"], "pharmacy.pdf")
-    assert "Merged 1 PDFs into pharmacy.pdf" in out, out
+    assert "Verified receipt: merged 1 of 1 requested PDFs into pharmacy.pdf" in out, out
+    assert "Output pages: 1 (input pages: 1)" in out, out
     assert os.path.getsize(os.path.join(ws, "pharmacy.pdf")) > 0
-    assert "nothing merged" in merge_pdfs(ws, ["missing.pdf"], "x.pdf")
+    missing = merge_pdfs(ws, ["missing.pdf"], "x.pdf")
+    assert "merged 0 of 1" in missing and "not found" in missing, missing
+    assert not os.path.exists(os.path.join(ws, "x.pdf"))
 
 
 def test_step_budget_and_cancel():
@@ -371,6 +374,122 @@ def test_gemini_provider_ready():
         planner.CONNECTOR_BASE_URL = old_o
 
 
+def _make_encrypted_pdf(path, text):
+    from pypdf import PdfReader, PdfWriter
+    plain = path + ".plain.pdf"
+    _make_pdf(plain, text)
+    writer = PdfWriter()
+    for page in PdfReader(plain).pages:
+        writer.add_page(page)
+    writer.encrypt("secret-password")
+    with open(path, "wb") as fh:
+        writer.write(fh)
+    os.remove(plain)
+
+
+def test_merge_receipt_six_resumes():
+    """The reported bug: 6 resumes, claim said 5, output had 4.
+    Receipt must state the true included and excluded counts."""
+    from pypdf import PdfReader
+    ws = tempfile.mkdtemp()
+    names = ["Aswath Resume 2026.pdf", "resume final v2.pdf",
+             "CV - Aswath S.pdf", "My Resume (copy).pdf"]
+    for name in names:
+        _make_pdf(os.path.join(ws, name), f"Resume of Aswath {name}")
+    _make_encrypted_pdf(os.path.join(ws, "resume locked.pdf"), "locked")
+    with open(os.path.join(ws, "resume broken.pdf"), "wb") as fh:
+        fh.write(b"not a pdf at all")
+    _make_pdf(os.path.join(ws, "bank statement.pdf"), "Bank")
+    info = inspect_pdfs(ws)
+    assert "7 PDFs total" in info, info
+    assert "resume locked.pdf" in info and "encrypted" in info, info
+    assert "resume broken.pdf" in info and "corrupt" in info, info
+    # select by number, with a duplicate and the output as input
+    from agent.tools import pdf_inventory
+    numbers = [item["index"] for item in pdf_inventory(ws)
+               if "resume" in item["name"].lower()
+               or item["name"].startswith("CV")]
+    assert len(numbers) == 6, numbers
+    out = merge_pdfs(ws, ["all-resumes.pdf"], "all-resumes.pdf",
+                     file_numbers=numbers + [numbers[0]])
+    assert "merged 4 of 6 requested PDFs into all-resumes.pdf" in out, out
+    assert "Output pages: 4 (input pages: 4)" in out, out
+    assert "resume locked.pdf (encrypted)" in out, out
+    assert "resume broken.pdf (corrupt" in out, out
+    assert "duplicate skipped" in out, out
+    assert "output file excluded as input" in out, out
+    assert len(PdfReader(os.path.join(ws, "all-resumes.pdf")).pages) == 4
+
+
+def test_inventory_completeness_over_20():
+    ws = tempfile.mkdtemp()
+    for i in range(25):
+        _make_pdf(os.path.join(ws, f"resume {i:02d}.pdf"), f"Resume {i}")
+    info = inspect_pdfs(ws)
+    assert "25 PDFs total" in info, info[:200]
+    for i in range(25):
+        assert f"[{i + 1}] resume {i:02d}.pdf" in info, info
+    assert "more PDFs not inspected" not in info
+    listing = list_files(ws)
+    assert listing.startswith("25 files total:"), listing[:100]
+
+
+def test_completeness_nudge_and_grounded_summary():
+    import agent.planner as planner
+    ws = tempfile.mkdtemp()
+    for name in ["resume one.pdf", "resume two.pdf", "resume three.pdf"]:
+        _make_pdf(os.path.join(ws, name), "Resume sample")
+    _make_pdf(os.path.join(ws, "bank.pdf"), "Bank sample")
+    from agent.tools import pdf_inventory
+    resume_numbers = [item["index"] for item in pdf_inventory(ws)
+                      if "resume" in item["name"]]
+    rounds = {"n": 0}
+    seen = {}
+
+    def fake_ask(messages, models=None, allow_tools=True):
+        rounds["n"] += 1
+        seen.setdefault("first", messages[1]["content"])
+        if rounds["n"] == 1:
+            # model omits one resume, the original bug
+            picked = resume_numbers[:2]
+            return {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "1", "type": "function",
+                 "function": {"name": "merge_pdfs",
+                              "arguments": json.dumps(
+                                  {"file_numbers": picked,
+                                   "output": "resumes.pdf"})}}]}, "m:free", 1
+        if rounds["n"] == 2:
+            assert any("Completeness check failed" in str(m.get("content"))
+                       for m in messages), messages
+            return {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "2", "type": "function",
+                 "function": {"name": "merge_pdfs",
+                              "arguments": json.dumps(
+                                  {"file_numbers": resume_numbers,
+                                   "output": "resumes.pdf"})}}]}, "m:free", 1
+        # model hallucinates a wrong count in free text
+        return {"role": "assistant",
+                "content": "Done, I combined 5 resumes."}, "m:free", 1
+
+    old_url, old_ask = planner.CONNECTOR_BASE_URL, planner._ask_model
+    planner.CONNECTOR_BASE_URL = "http://connector.test"
+    planner._ask_model = fake_ask
+    try:
+        out = planner.run_agent(
+            ws, "combine all my resumes into one PDF")
+        assert "Completeness check" in seen["first"], seen["first"]
+        assert "3 files" in seen["first"], seen["first"]
+        assert rounds["n"] == 3, rounds
+        # verified receipt appended by code corrects the claim
+        assert "Verified receipt: merged 3 of 3 requested PDFs" in out["summary"], out["summary"]
+        assert "Output pages: 3 (input pages: 3)" in out["summary"]
+        assert "Warning:" not in out["summary"], out["summary"]
+        from pypdf import PdfReader
+        assert len(PdfReader(os.path.join(ws, "resumes.pdf")).pages) == 3
+    finally:
+        planner.CONNECTOR_BASE_URL, planner._ask_model = old_url, old_ask
+
+
 if __name__ == "__main__":
     test_flow()
     test_shell_tool_and_outputs()
@@ -383,4 +502,7 @@ if __name__ == "__main__":
     test_truncation_retry()
     test_preinspection_in_first_message()
     test_gemini_provider_ready()
+    test_merge_receipt_six_resumes()
+    test_inventory_completeness_over_20()
+    test_completeness_nudge_and_grounded_summary()
     print("all tests passed")

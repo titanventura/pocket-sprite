@@ -18,9 +18,11 @@ import time
 import urllib.error
 import urllib.request
 
-from agent.tools import TOOLS, cap, changed_files, inspect_pdfs, list_files, snapshot
+from agent.tools import (TOOLS, cap, changed_files, inspect_pdfs,
+                         list_files, pdf_inventory,
+                         resolve_pdf_selection, snapshot)
 
-AGENT_VERSION = "5"
+AGENT_VERSION = "6"
 MAX_STEPS = 8  # tool rounds per request, to conserve free model quota
 RUN_TIMEOUT = 180  # seconds for one whole request
 MAX_TOKENS = 2000
@@ -111,7 +113,15 @@ Rules:
   list_files unless files changed since.
 - Use tools before claiming anything. Create output files in the
   workspace so the user can download them, then name them and quote
-  the actual result. Keep it short and friendly."""
+  the actual result. Keep it short and friendly.
+- Counts come from tool receipts, never from your own estimate.
+  Quote receipt numbers exactly: how many files were merged, page
+  counts, and every excluded file with its reason. Never invent a
+  count that differs from the receipt.
+- When the request says all or every, account for every candidate
+  file: include it, or state why it was excluded. Prefer selecting
+  PDFs by their inventory numbers (file_numbers) over typing long
+  filenames, which risks omissions."""
 
 
 # Tool schemas for the model, one per tool in agent/tools.py.
@@ -136,13 +146,17 @@ TOOL_SCHEMAS = [
           {"zip_name": {"type": "string"}}, ["zip_name"]),
     _tool("make_zip", "Zip everything into results.zip"),
     _tool("inspect_pdfs",
-          "Inspect PDFs in one call: pages, first text, scanned or "
-          "corrupt flags. Optional explicit file list.",
+          "Complete numbered inventory of PDFs: total count, pages, "
+          "first text, scanned, encrypted or corrupt flags.",
           {"files": {"type": "array", "items": {"type": "string"}}}),
     _tool("merge_pdfs",
-          "Merge an explicit list of PDFs into one output PDF. "
-          "Omit files only if the user asked for all PDFs.",
-          {"files": {"type": "array", "items": {"type": "string"}},
+          "Merge PDFs selected by inventory file_numbers (preferred) "
+          "or exact names. Returns a verified receipt with included "
+          "and excluded files and page counts. Omit selection only "
+          "if the user asked for all PDFs.",
+          {"file_numbers": {"type": "array",
+                            "items": {"type": "integer"}},
+           "files": {"type": "array", "items": {"type": "string"}},
            "output": {"type": "string"}}),
     _tool("resize_images", "Resize images to a max width",
           {"width": {"type": "integer"}}),
@@ -369,32 +383,95 @@ def _ask_model(messages, models=None, allow_tools=True):
 
 
 _PDF_WORDS = ("pdf", "merge", "related", "doc", "file", "insurance",
-              "pharmacy", "bill", "combine", "together")
+              "pharmacy", "bill", "combine", "together", "resume",
+              "cv", "certificate", "invoice")
+
+_STOPWORDS = {
+    "all", "every", "each", "combine", "merge", "merged", "into",
+    "one", "single", "pdf", "pdfs", "file", "files", "doc", "docs",
+    "document", "documents", "give", "get", "related", "whichever",
+    "alone", "manner", "together", "please", "the", "my", "me",
+    "only", "just", "with", "from", "that", "this", "them", "those",
+    "these", "want", "need", "make", "create",
+}
+_SYNONYMS = {"resume": ("resume", "cv"), "cv": ("cv", "resume")}
+
+
+def _category_keywords(prompt):
+    """Category words from an 'all X' request, e.g. resumes -> resume."""
+    import re
+
+    words = re.findall(r"[a-z]+", prompt.lower())
+    keywords = []
+    for word in words:
+        stem = word[:-1] if word.endswith("s") and len(word) > 3 else word
+        if stem not in _STOPWORDS and len(stem) >= 2 \
+                and stem not in keywords:
+            keywords.append(stem)
+    return keywords
+
+
+def _candidates(workspace, prompt):
+    """Filename candidates for an 'all X' request, from the inventory.
+
+    Deterministic completeness check: if the user said all/every,
+    every PDF whose filename matches a category keyword must be
+    accounted for. Returns (keywords, [inventory items]).
+    """
+    import re
+
+    text = prompt.lower()
+    if not re.search(r"\b(all|every|each)\b", text):
+        return [], []
+    keywords = _category_keywords(prompt)
+    if not keywords:
+        return [], []
+    needles = []
+    for keyword in keywords:
+        needles.extend(_SYNONYMS.get(keyword, (keyword,)))
+    found = []
+    for item in pdf_inventory(workspace):
+        name = item["name"].lower()
+        if any(needle in name for needle in needles):
+            found.append(item)
+    return keywords, found
 
 
 def _preinspect(workspace, prompt):
     """Deterministic PDF inspection before the first model call.
 
     For document requests this saves a whole model round: the model
-    sees the capped summary up front and can select files and call
-    merge_pdfs in round 1. Returns "" when not applicable.
+    sees the complete numbered inventory up front and can select by
+    number and call merge_pdfs in round 1. For 'all X' requests it
+    also lists the filename candidates that must all be accounted
+    for. Returns "" when not applicable.
     """
     text = prompt.lower()
     if not any(word in text for word in _PDF_WORDS):
         return ""
-    has_pdf = False
-    for root, dirs, files in os.walk(workspace):
-        dirs[:] = [d for d in dirs if not d.startswith(".")
-                   and d != "__MACOSX"]
-        if any(f.lower().endswith(".pdf") for f in files):
-            has_pdf = True
-            break
-    if not has_pdf:
-        return ""
     try:
-        return cap(inspect_pdfs(workspace), 6000)
+        inventory = pdf_inventory(workspace)
     except Exception:
         return ""
+    if not inventory:
+        return ""
+    try:
+        summary = inspect_pdfs(workspace)
+    except Exception:
+        return ""
+    keywords, candidates = _candidates(workspace, prompt)
+    if candidates:
+        listing = "; ".join(
+            f"[{item['index']}] {item['name']}" for item in candidates)
+        summary += (
+            f"\n\nCompleteness check: the request says all/every. "
+            f"Filename candidates for {'/'.join(keywords)}: "
+            f"{len(candidates)} files: {listing}. Account for every "
+            "candidate: pass all their numbers in merge_pdfs "
+            "file_numbers, or state the exclusion reason for any "
+            "you leave out. Encrypted or corrupt candidates are "
+            "excluded by the tool and named in its receipt.")
+    return cap(summary, 8000)
 
 
 def _keyword_plan(prompt):
@@ -438,9 +515,14 @@ def run_agent(workspace, prompt, cancel_event=None):
     is the free model that answered, or "offline".
     """
     steps = []
+    receipts = []  # verified tool receipts, appended verbatim
     model_calls = 0
     started = time.time()
     before = snapshot(workspace)
+    _keywords, candidates = _candidates(workspace, prompt)
+    candidate_names = {item["name"] for item in candidates}
+    last_merge_picked = None  # names requested in the latest merge
+    completeness_nudged = False
 
     def stopped():
         if cancel_event is not None and cancel_event.is_set():
@@ -450,6 +532,18 @@ def run_agent(workspace, prompt, cancel_event=None):
         return None
 
     def finish(summary, model):
+        # Ground the final answer in code-generated receipts, so a
+        # model count claim can never stand uncorrected.
+        if receipts and receipts[-1] not in summary:
+            summary = summary.rstrip() + "\n\n" + receipts[-1]
+        if candidate_names and last_merge_picked is not None:
+            omitted = sorted(candidate_names - set(last_merge_picked))
+            if omitted:
+                summary += (
+                    "\n\nWarning: "
+                    f"{len(omitted)} filename candidate(s) matching "
+                    "your request were not included in the merge: "
+                    + "; ".join(omitted) + ".")
         outputs = [
             item for item in changed_files(before, snapshot(workspace))
             if os.path.basename(item["path"]) != "upload.b64"
@@ -470,7 +564,11 @@ def run_agent(workspace, prompt, cancel_event=None):
                 result = f"Error: {exc}. Check argument names and retry."
             if not isinstance(result, str):
                 result = str(result)
-        result = cap(result)
+        limit = {"inspect_pdfs": 8000, "merge_pdfs": 6000,
+                 "list_files": 8000}.get(name, 3000)
+        result = cap(result, limit)
+        if name == "merge_pdfs" and result.startswith("Verified receipt:"):
+            receipts.append(result)
         steps.append({"tool": name, "args": args, "result": cap(result, 1500)})
         return result
 
@@ -484,14 +582,14 @@ def run_agent(workspace, prompt, cancel_event=None):
     summary = _preinspect(workspace, prompt)
     if summary:
         steps.append({"tool": "inspect_pdfs (automatic)", "args": {},
-                      "result": cap(summary, 1500)})
+                      "result": cap(summary, 3000)})
         first += (
             "\n\nPDF inspection (already done for you, do not call "
             "inspect_pdfs again):\n" + summary +
             "\n\nSelect the files that match the request from this "
-            "summary and act in round 1, for example call merge_pdfs "
-            "with the explicit matching file list. Ask to confirm "
-            "only if the match is genuinely ambiguous or scanned."
+            "inventory and act in round 1: call merge_pdfs with "
+            "file_numbers for every match. Ask to confirm only if "
+            "the match is genuinely ambiguous or scanned."
         )
     messages = [
         {"role": "system", "content": SYSTEM},
@@ -540,6 +638,17 @@ def run_agent(workspace, prompt, cancel_event=None):
                 result = "Error: tool arguments were not valid JSON. Retry with a JSON object."
                 steps.append({"tool": name, "args": {}, "result": result})
             else:
+                if name == "merge_pdfs":
+                    picked, _problems = resolve_pdf_selection(
+                        workspace,
+                        args.get("files") or args.get("pdfs")
+                        or args.get("names"),
+                        args.get("file_numbers") or args.get("numbers"))
+                    if not picked and not (args.get("files")
+                                           or args.get("file_numbers")):
+                        picked = [item["name"]
+                                  for item in pdf_inventory(workspace)]
+                    last_merge_picked = picked
                 result = run_tool(name, args)
             messages.append({
                 "role": "tool",
@@ -547,5 +656,25 @@ def run_agent(workspace, prompt, cancel_event=None):
                 "tool_call_id": call.get("id") or f"call_{index}",
                 "content": result,
             })
+        if candidate_names and last_merge_picked is not None \
+                and not completeness_nudged \
+                and round_no < MAX_STEPS:
+            omitted = [item for item in candidates
+                       if item["name"] not in set(last_merge_picked)]
+            if omitted:
+                completeness_nudged = True
+                listing = "; ".join(
+                    f"[{item['index']}] {item['name']}"
+                    for item in omitted)
+                numbers = [item["index"] for item in candidates]
+                messages.append({"role": "user", "content":
+                    "Completeness check failed: your merge omitted "
+                    f"{len(omitted)} filename candidate(s) for this "
+                    f"all/every request: {listing}. Call merge_pdfs "
+                    f"again with file_numbers {numbers} so every "
+                    "candidate is included or excluded by the tool "
+                    "with a reason in the receipt, unless you can "
+                    "state a clear reason each omitted file does "
+                    "not match."})
     return finish("Stopped after the step limit. Ask me to continue "
                   "if you want more done.", model_used)
