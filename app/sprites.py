@@ -289,7 +289,7 @@ sprite-env services create agent --http-port 8080 --restart always \
   -- /bin/sh -lc "cd ~/pocket-sprite && python3 -m agent.server" >/dev/null
 for i in 1 2 3 4 5 6 7 8 9 10; do
   out=$(curl -s -m 2 localhost:8080/health || true)
-  case "$out" in *'"version": {AGENT_VERSION}'*|*'"version":{AGENT_VERSION}'*) echo "$out"; exit 0;; esac
+  case "$out" in *'"version": "{AGENT_VERSION}"'*|*'"version":"{AGENT_VERSION}"'*) echo "$out"; exit 0;; esac
   sleep 1
 done
 curl -s -m 5 localhost:8080/health || true
