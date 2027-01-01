@@ -19,10 +19,9 @@ import urllib.error
 import urllib.request
 
 from agent.tools import (TOOLS, cap, changed_files, inspect_pdfs,
-                         list_files, pdf_inventory,
-                         resolve_pdf_selection, snapshot)
+                         list_files, pdf_names, snapshot)
 
-AGENT_VERSION = "7"
+AGENT_VERSION = "8"
 MAX_STEPS = 8  # tool rounds per request, to conserve free model quota
 RUN_TIMEOUT = 180  # seconds for one whole request
 MAX_TOKENS = 2000
@@ -102,7 +101,7 @@ Rules:
 - pypdf, Pillow and PyMuPDF are already installed. Never use apt or
   sudo (they cannot work here) and do not install packages for common
   PDF or image tasks. pip install --user only if truly needed.
-- For PDF questions use inspect_pdfs first, then merge_pdfs with an
+- For PDF merges use inspect_pdfs first, then merge_pdfs with an
   explicit file list. If a PDF inspection summary is already in the
   first message, select the matching files from it and call
   merge_pdfs directly in round 1. Never try OCR, tesseract or poppler.
@@ -181,15 +180,17 @@ TOOL_SCHEMAS = [
 ]
 
 
-ZIP_WORDS = ("zip", "archive", "bundle", "compress", "package")
-
-
 def wants_zip(prompt):
-    """True only when the user explicitly asked for a zip/bundle."""
+    """Require archive intent, not a .zip filename or document compression."""
     import re
-    text = re.sub(r"\S+\.zip\b", "", (prompt or "").lower())
-    return bool(re.search(r"\b(" + "|".join(ZIP_WORDS) + r")\b",
-                          text))
+    text = re.sub(r"\S+\.zip\b", "", (prompt or "").lower().replace("’", "'"))
+    if re.search(r"\b(?:no|not|never|don't|without|avoid|skip)\b"
+                 r"[^.,;\n]{0,40}\b(?:zip|zipping|archive|bundle|package|compress)\b", text):
+        return False
+    return bool(re.search(
+        r"\b(?:zip|archive|bundle)\b|"
+        r"\b(?:compress|package)\s+(?:(?:my|the|these|those|all|your|this|a)\s+)*"
+        r"(?:files|folders?|directories|directory|everything)\b", text))
 
 
 def tool_schemas(prompt=None):
@@ -434,7 +435,7 @@ def _category_keywords(prompt):
     return keywords
 
 
-def _candidates(workspace, prompt):
+def _candidates(workspace, prompt, inventory_names=None):
     """Filename candidates for an 'all X' request, from the inventory.
 
     Deterministic completeness check: if the user said all/every,
@@ -453,14 +454,15 @@ def _candidates(workspace, prompt):
     for keyword in keywords:
         needles.extend(_SYNONYMS.get(keyword, (keyword,)))
     found = []
-    for item in pdf_inventory(workspace):
-        name = item["name"].lower()
-        if any(needle in name for needle in needles):
-            found.append(item)
+    if inventory_names is None:
+        inventory_names = pdf_names(workspace)
+    for index, name in enumerate(inventory_names, 1):
+        if any(needle in name.lower() for needle in needles):
+            found.append({"name": name, "index": index})
     return keywords, found
 
 
-def _preinspect(workspace, prompt):
+def _preinspect(workspace, prompt, inventory_names=None):
     """Deterministic PDF inspection before the first model call.
 
     For document requests this saves a whole model round: the model
@@ -472,17 +474,15 @@ def _preinspect(workspace, prompt):
     text = prompt.lower()
     if not any(word in text for word in _PDF_WORDS):
         return ""
-    try:
-        inventory = pdf_inventory(workspace)
-    except Exception:
-        return ""
-    if not inventory:
+    if inventory_names is None:
+        inventory_names = pdf_names(workspace)
+    if not inventory_names:
         return ""
     try:
-        summary = inspect_pdfs(workspace)
+        summary = inspect_pdfs(workspace, inventory_names=inventory_names)
     except Exception:
         return ""
-    keywords, candidates = _candidates(workspace, prompt)
+    keywords, candidates = _candidates(workspace, prompt, inventory_names)
     if candidates:
         listing = "; ".join(
             f"[{item['index']}] {item['name']}" for item in candidates)
@@ -511,7 +511,7 @@ def _keyword_plan(prompt):
         return [("merge_pdfs", {})]
     if "resize" in p:
         return [("resize_images", {"width": 800})]
-    if "zip" in p:
+    if wants_zip(p):
         return [("make_zip", {})]
     return [("list_files", {})]
 
@@ -538,11 +538,12 @@ def run_agent(workspace, prompt, cancel_event=None):
     is the free model that answered, or "offline".
     """
     steps = []
-    receipts = []  # verified tool receipts, appended verbatim
+    merge_results = {}  # Latest result per output, including failed retries.
     model_calls = 0
     started = time.time()
     before = snapshot(workspace)
-    _keywords, candidates = _candidates(workspace, prompt)
+    inventory_names = tuple(pdf_names(workspace))
+    _keywords, candidates = _candidates(workspace, prompt, inventory_names)
     candidate_names = {item["name"] for item in candidates}
     last_merge_picked = None  # names requested in the latest merge
     completeness_nudged = False
@@ -555,11 +556,13 @@ def run_agent(workspace, prompt, cancel_event=None):
             return "Stopped: this run took too long. Try a smaller request."
         return None
 
-    def finish(summary, model):
-        # Ground the final answer in code-generated receipts, so a
-        # model count claim can never stand uncorrected.
-        if receipts and receipts[-1] not in summary:
-            summary = summary.rstrip() + "\n\n" + receipts[-1]
+    def finish(summary, model, *, model_answer=False):
+        if merge_results:
+            report = "\n\n".join(merge_results.values())
+            if model_answer:
+                summary = report
+            elif summary != report:
+                summary += "\n\n" + report
         if candidate_names and last_merge_picked is not None:
             omitted = sorted(candidate_names - set(last_merge_picked))
             if omitted:
@@ -580,6 +583,7 @@ def run_agent(workspace, prompt, cancel_event=None):
                 "model_calls": model_calls}
 
     def run_tool(name, args):
+        nonlocal last_merge_picked
         if name == "make_zip" and not zip_intent:
             result = ("Blocked: the user did not ask for a zip or "
                       "bundle, so no results.zip was created. "
@@ -596,7 +600,14 @@ def run_agent(workspace, prompt, cancel_event=None):
         else:
             fn, _desc = TOOLS[name]
             try:
-                result = fn(workspace, args)
+                if name == "merge_pdfs":
+                    last_merge_picked = []
+                    result = fn(workspace, args, inventory_names=inventory_names,
+                                selected=last_merge_picked)
+                elif name == "inspect_pdfs":
+                    result = fn(workspace, args, inventory_names=inventory_names)
+                else:
+                    result = fn(workspace, args)
             except Exception as exc:
                 result = f"Error: {exc}. Check argument names and retry."
             if not isinstance(result, str):
@@ -610,8 +621,9 @@ def run_agent(workspace, prompt, cancel_event=None):
         limit = {"inspect_pdfs": 8000, "merge_pdfs": 6000,
                  "list_files": 8000}.get(name, 3000)
         result = cap(result, limit)
-        if name == "merge_pdfs" and result.startswith("Verified receipt:"):
-            receipts.append(result)
+        if name == "merge_pdfs":
+            output = args.get("output") or args.get("out_name") or "merged.pdf"
+            merge_results[str(output)] = result
         steps.append({"tool": name, "args": args, "result": cap(result, 1500)})
         return result
 
@@ -622,7 +634,7 @@ def run_agent(workspace, prompt, cancel_event=None):
         return finish(steps[-1]["result"], "offline")
 
     first = f"Files:\n{list_files(workspace)}"
-    summary = _preinspect(workspace, prompt)
+    summary = _preinspect(workspace, prompt, inventory_names)
     if summary:
         steps.append({"tool": "inspect_pdfs (automatic)", "args": {},
                       "result": cap(summary, 3000)})
@@ -630,7 +642,7 @@ def run_agent(workspace, prompt, cancel_event=None):
             "\n\nPDF inspection (already done for you, do not call "
             "inspect_pdfs again):\n" + summary +
             "\n\nSelect the files that match the request from this "
-            "inventory and act in round 1: call merge_pdfs with "
+            "inventory. Only for a requested merge, call merge_pdfs with "
             "file_numbers for every match. Ask to confirm only if "
             "the match is genuinely ambiguous or scanned."
         )
@@ -660,7 +672,9 @@ def run_agent(workspace, prompt, cancel_event=None):
         calls = message.get("tool_calls") or []
         if not calls:
             real_steps = [x for x in steps if not x["tool"].endswith("(automatic)")]
-            if not real_steps and not nudged:  # must touch files first
+            if str(message.get("content") or "").rstrip().endswith("?"):
+                return finish(cap(message["content"], 1000), model_used)
+            if not real_steps and not nudged:
                 nudged = True
                 messages.append({"role": "user", "content":
                     "Run the right tool first, then answer from its result."})
@@ -668,7 +682,9 @@ def run_agent(workspace, prompt, cancel_event=None):
             content = message.get("content") or ""
             if not isinstance(content, str):
                 content = json.dumps(content)
-            return finish(cap(content, 1000), model_used)
+            return finish(cap(content, 1000), model_used, model_answer=True)
+        if last:
+            break
         for index, call in enumerate(calls):
             stop = stopped()
             if stop:
@@ -681,17 +697,6 @@ def run_agent(workspace, prompt, cancel_event=None):
                 result = "Error: tool arguments were not valid JSON. Retry with a JSON object."
                 steps.append({"tool": name, "args": {}, "result": result})
             else:
-                if name == "merge_pdfs":
-                    picked, _problems = resolve_pdf_selection(
-                        workspace,
-                        args.get("files") or args.get("pdfs")
-                        or args.get("names"),
-                        args.get("file_numbers") or args.get("numbers"))
-                    if not picked and not (args.get("files")
-                                           or args.get("file_numbers")):
-                        picked = [item["name"]
-                                  for item in pdf_inventory(workspace)]
-                    last_merge_picked = picked
                 result = run_tool(name, args)
             messages.append({
                 "role": "tool",
@@ -699,7 +704,7 @@ def run_agent(workspace, prompt, cancel_event=None):
                 "tool_call_id": call.get("id") or f"call_{index}",
                 "content": result,
             })
-        if candidate_names and last_merge_picked is not None \
+        if candidate_names and last_merge_picked \
                 and not completeness_nudged \
                 and round_no < MAX_STEPS:
             omitted = [item for item in candidates

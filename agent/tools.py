@@ -95,7 +95,7 @@ def pdf_names(workspace):
             if f.lower().endswith(".pdf")]
 
 
-def pdf_inventory(workspace, names=None):
+def pdf_inventory(workspace, names=None, *, inventory_names=None):
     """Numbered inventory of PDFs: pages, flags, first text.
 
     Numbers are 1-based positions in pdf_names(workspace) so the model
@@ -103,7 +103,7 @@ def pdf_inventory(workspace, names=None):
     """
     from pypdf import PdfReader
 
-    all_pdfs = pdf_names(workspace)
+    all_pdfs = pdf_names(workspace) if inventory_names is None else inventory_names
     if names:
         wanted = [str(n) for n in names]
     else:
@@ -141,16 +141,16 @@ def pdf_inventory(workspace, names=None):
     return out
 
 
-def inspect_pdfs(workspace, names=None):
+def inspect_pdfs(workspace, names=None, *, inventory_names=None):
     """Complete numbered inventory first, snippets as budget allows.
 
     Never silently truncates: the header states the total, every PDF
     up to 100 gets a line, and anything beyond is called out.
     """
-    inventory = pdf_inventory(workspace, names)
+    inventory = pdf_inventory(workspace, names, inventory_names=inventory_names)
     if not inventory:
         return "0 PDFs total. No PDFs found."
-    total = len(pdf_names(workspace)) if not names else len(inventory)
+    total = len(inventory)
     header = (f"{total} PDFs total. Refer to files by number like [3] "
               "or exact name.")
     shown = inventory[:100]
@@ -182,13 +182,14 @@ def inspect_pdfs(workspace, names=None):
     return cap("\n".join(lines), 8000)
 
 
-def resolve_pdf_selection(workspace, files=None, file_numbers=None):
+def resolve_pdf_selection(workspace, files=None, file_numbers=None, *,
+                          inventory_names=None):
     """Resolve names and/or inventory numbers to PDF names.
 
     Returns (names, problems): names deduped in selection order,
     problems describes duplicates and unknown numbers.
     """
-    all_pdfs = pdf_names(workspace)
+    all_pdfs = pdf_names(workspace) if inventory_names is None else inventory_names
     picked = []
     problems = []
 
@@ -223,7 +224,7 @@ def resolve_pdf_selection(workspace, files=None, file_numbers=None):
 
 
 def merge_pdfs(workspace, files=None, out_name="merged.pdf",
-               file_numbers=None):
+               file_numbers=None, *, inventory_names=None, selected=None):
     """Merge selected PDFs and return a verified receipt.
 
     Partial merge: encrypted, corrupt or missing files are excluded
@@ -232,12 +233,22 @@ def merge_pdfs(workspace, files=None, out_name="merged.pdf",
     """
     from pypdf import PdfReader, PdfWriter
 
-    if files or file_numbers:
-        pdfs, problems = resolve_pdf_selection(
-            workspace, files, file_numbers)
-    else:
-        pdfs = [f for f in pdf_names(workspace) if f != out_name]
+    # Freeze numbers before writing the output, including for standalone calls.
+    if inventory_names is None:
+        inventory_names = pdf_names(workspace)
+    if files is None and file_numbers is None:
+        pdfs = [f for f in inventory_names if f != out_name]
         problems = []
+    else:
+        if any(x is not None and not isinstance(x, list)
+               for x in (files, file_numbers)):
+            return "Error: PDF selections must be arrays. No output created."
+        if not files and not file_numbers:
+            return "Error: empty PDF selection. No output created."
+        pdfs, problems = resolve_pdf_selection(
+            workspace, files, file_numbers, inventory_names=inventory_names)
+    if selected is not None:
+        selected.extend(pdfs)
     excluded = list(problems)
     if out_name in pdfs:
         pdfs.remove(out_name)
@@ -290,8 +301,7 @@ def merge_pdfs(workspace, files=None, out_name="merged.pdf",
         output_pages = len(PdfReader(out_path).pages)
     except Exception:
         output_pages = None
-    inventory = {item["name"]: item["index"]
-                 for item in pdf_inventory(workspace)}
+    inventory = {name: i for i, name in enumerate(inventory_names, 1)}
     included_text = "; ".join(
         (f"[{inventory[name]}] " if inventory.get(name) else "")
         + f"{name} ({pages} pages)"
@@ -303,6 +313,7 @@ def merge_pdfs(workspace, files=None, out_name="merged.pdf",
         f"Included: {included_text}. "
         f"Excluded: {'; '.join(excluded) if excluded else 'none'}.")
     if output_pages != input_pages:
+        receipt = receipt.replace("Verified receipt:", "Verification failed:", 1)
         receipt += (
             " WARNING: output page count does not match input pages, "
             "the merge did not verify.")
@@ -361,7 +372,7 @@ def run_python(workspace, code, timeout=30):
         timeout=timeout,
     )
     out = (proc.stdout + proc.stderr).strip()
-    return cap(out, 2000) or "(no output)"
+    return f"exit code: {proc.returncode}\n" + (cap(out, 2000) or "(no output)")
 
 
 def run_shell(workspace, command, timeout=60):
@@ -446,22 +457,29 @@ def changed_files(before, after):
     return out
 
 
+def merge_pdf_tool(ws, args, *, inventory_names=None, selected=None):
+    # Only omission means "all". Preserve empty arrays and reject explicit null.
+    keys = ("files", "pdfs", "names", "file_numbers", "numbers")
+    if any(key in args and args[key] is None for key in keys):
+        return "Error: null PDF selection. No output created."
+    return merge_pdfs(
+        ws, args.get("files", args.get("pdfs", args.get("names"))),
+        args.get("output") or args.get("out_name") or "merged.pdf",
+        args.get("file_numbers", args.get("numbers")),
+        inventory_names=inventory_names, selected=selected)
+
+
 # name -> (function, one-line description for the model)
 TOOLS = {
     "list_files": (lambda ws, a: list_files(ws), "List all files with sizes"),
     "unzip": (lambda ws, a: unzip(ws, a.get("zip_name") or a.get("filename") or a.get("name") or "upload.zip"), "Unzip an uploaded zip"),
     "make_zip": (lambda ws, a: make_zip(ws), "Zip everything into results.zip"),
     "inspect_pdfs": (
-        lambda ws, a: inspect_pdfs(ws, a.get("files") or a.get("names")),
+        lambda ws, a, **kw: inspect_pdfs(ws, a.get("files") or a.get("names"), **kw),
         "Inspect PDFs: pages and first text, flags scanned or corrupt",
     ),
     "merge_pdfs": (
-        lambda ws, a: merge_pdfs(
-            ws,
-            a.get("files") or a.get("pdfs") or a.get("names"),
-            a.get("output") or a.get("out_name") or "merged.pdf",
-            a.get("file_numbers") or a.get("numbers"),
-        ),
+        merge_pdf_tool,
         "Merge PDFs selected by inventory number or name, verified receipt",
     ),
     "resize_images": (

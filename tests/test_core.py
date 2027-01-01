@@ -9,6 +9,7 @@ import urllib.request
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.pop("GEMINI_CONNECTOR_BASE_URL", None)
 os.environ.pop("CONNECTOR_BASE_URL", None)  # offline planner in tests
 
 from agent.planner import run_agent
@@ -457,7 +458,7 @@ def test_completeness_nudge_and_grounded_summary():
                  "function": {"name": "merge_pdfs",
                               "arguments": json.dumps(
                                   {"file_numbers": picked,
-                                   "output": "resumes.pdf"})}}]}, "m:free", 1
+                                   "output": "all-resumes.pdf"})}}]}, "m:free", 1
         if rounds["n"] == 2:
             assert any("Completeness check failed" in str(m.get("content"))
                        for m in messages), messages
@@ -466,7 +467,7 @@ def test_completeness_nudge_and_grounded_summary():
                  "function": {"name": "merge_pdfs",
                               "arguments": json.dumps(
                                   {"file_numbers": resume_numbers,
-                                   "output": "resumes.pdf"})}}]}, "m:free", 1
+                                   "output": "all-resumes.pdf"})}}]}, "m:free", 1
         # model hallucinates a wrong count in free text
         return {"role": "assistant",
                 "content": "Done, I combined 5 resumes."}, "m:free", 1
@@ -480,18 +481,26 @@ def test_completeness_nudge_and_grounded_summary():
         assert "Completeness check" in seen["first"], seen["first"]
         assert "3 files" in seen["first"], seen["first"]
         assert rounds["n"] == 3, rounds
-        # verified receipt appended by code corrects the claim
+        # The output sorts before all inputs. Retry IDs must still point at
+        # the original filenames, and the model's wrong count must disappear.
+        assert "combined 5" not in out["summary"]
+        for number, name in zip(resume_numbers, sorted(
+                ["resume one.pdf", "resume two.pdf", "resume three.pdf"])):
+            assert f"[{number}] {name}" in out["summary"], out
         assert "Verified receipt: merged 3 of 3 requested PDFs" in out["summary"], out["summary"]
         assert "Output pages: 3 (input pages: 3)" in out["summary"]
         assert "Warning:" not in out["summary"], out["summary"]
         from pypdf import PdfReader
-        assert len(PdfReader(os.path.join(ws, "resumes.pdf")).pages) == 3
+        assert len(PdfReader(os.path.join(ws, "all-resumes.pdf")).pages) == 3
     finally:
         planner.CONNECTOR_BASE_URL, planner._ask_model = old_url, old_ask
 
 
 def test_zip_tool_only_on_zip_intent():
     import agent.planner as planner
+    for prompt in ("compress this PDF", "do not zip", "don't zip my files",
+                   "install a package", "open photos.zip", "no archive please"):
+        assert not planner.wants_zip(prompt), prompt
     merge = "combine all my resumes into one PDF"
     names = [t["function"]["name"]
              for t in planner.tool_schemas(merge)]
@@ -519,6 +528,43 @@ def test_zip_tool_only_on_zip_intent():
     assert any(o["path"] == "results.zip" for o in out["outputs"]), out
 
 
+def test_empty_selection_never_merges_all():
+    from agent.tools import TOOLS
+    with tempfile.TemporaryDirectory() as ws:
+        _make_pdf(os.path.join(ws, "private.pdf"), "Private")
+        merge = TOOLS["merge_pdfs"][0]
+        for args in ({"files": []}, {"file_numbers": []}, {"numbers": []},
+                     {"files": None}, {"files": "private.pdf"}):
+            assert "No output created" in merge(ws, args)
+            assert not os.path.exists(os.path.join(ws, "merged.pdf"))
+        assert "merged 1 of 1" in merge(ws, {})
+
+
+def test_clarification_and_final_round():
+    from unittest.mock import patch
+    import agent.planner as planner
+    question = "Which documents should I merge?"
+    with tempfile.TemporaryDirectory() as ws, patch.object(
+            planner, "CONNECTOR_BASE_URL", "http://connector.test"):
+        with patch.object(planner, "_ask_model", return_value=(
+                {"role": "assistant", "content": question}, "m:free", 1)):
+            result = run_agent(ws, "merge the relevant documents")
+            assert result["summary"] == question and result["model_calls"] == 1
+        call = {"role": "assistant", "tool_calls": [{"function": {
+            "name": "write_file", "arguments": {"path": "late.txt", "content": "x"}}}]}
+        with patch.object(planner, "MAX_STEPS", 1), patch.object(
+                planner, "_ask_model", return_value=(call, "m:free", 1)):
+            result = run_agent(ws, "list files")
+            assert not result["steps"] and not os.path.exists(os.path.join(ws, "late.txt"))
+
+
+def test_python_exit_code():
+    from agent.tools import run_python
+    with tempfile.TemporaryDirectory() as ws:
+        assert "exit code: 1" in run_python(ws, "raise SystemExit(1)")
+        assert "exit code: 0" in run_python(ws, "pass")
+
+
 if __name__ == "__main__":
     test_flow()
     test_shell_tool_and_outputs()
@@ -535,4 +581,7 @@ if __name__ == "__main__":
     test_inventory_completeness_over_20()
     test_completeness_nudge_and_grounded_summary()
     test_zip_tool_only_on_zip_intent()
+    test_empty_selection_never_merges_all()
+    test_clarification_and_final_round()
+    test_python_exit_code()
     print("all tests passed")
