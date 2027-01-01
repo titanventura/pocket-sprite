@@ -38,7 +38,7 @@ Tools (use exactly these argument names):
 def _ask_model(messages):
     req = urllib.request.Request(
         f"{CONNECTOR_BASE_URL}/chat/completions",
-        data=json.dumps({"model": MODEL, "messages": messages}).encode(),
+        data=json.dumps({"model": MODEL, "messages": messages, "max_tokens": 1000}).encode(),
         headers={"Content-Type": "application/json"},  # no key: connector adds it
         method="POST",
     )
