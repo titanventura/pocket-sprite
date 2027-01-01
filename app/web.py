@@ -164,7 +164,7 @@ PAGE = """<!DOCTYPE html>
     outline-offset: 1px;
   }
   textarea { min-height: 104px; resize: vertical; line-height: 1.5; }
-  input[type="file"] { width: 100%; font-size: 14px; color: var(--body); }
+
   input[type="checkbox"] { accent-color: var(--orange); }
 
   .error-box {
@@ -351,11 +351,28 @@ PAGE = """<!DOCTYPE html>
     border-radius: 10px;
     padding: 16px;
   }
+  .drop-zone {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 18px 10px;
+    border: 1.5px dashed var(--muted);
+    border-radius: 8px;
+    background: var(--paper);
+    font-size: 14px;
+  }
+  .drop-zone.dragging { border-color: var(--ink); background: var(--yellow); }
+  .upload-row { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; }
+  .upload-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .upload-row strong { flex: none; }
+  #uploadQueue { max-height: 160px; overflow: auto; font-size: 13px; margin-top: 8px; }
   .check-row {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 13px 0 15px;
+    margin: 13px 0 0;
     font-size: 14px;
     color: var(--body);
   }
@@ -644,18 +661,21 @@ PAGE = """<!DOCTYPE html>
         </div>
 
         <div class="upload-box">
-          <label class="field-label" for="fileInput">Upload files</label>
-          <input type="file" id="fileInput" multiple>
+          <div class="drop-zone" id="dropZone">
+            <input type="file" id="fileInput" multiple hidden>
+            <button type="button" class="btn btn-primary" id="uploadBtn">Choose files</button>
+            <span>or drop files here to upload</span>
+          </div>
           <label class="check-row" for="extractZip">
             <input type="checkbox" id="extractZip" checked>
             <span>Extract zip files after upload</span>
           </label>
-          <button type="button" class="btn btn-primary" id="uploadBtn">Upload</button>
           <div class="progress-wrap" id="progressWrap">
             <div class="progress-track">
               <div class="progress-fill" id="progressBar"></div>
             </div>
-            <div class="progress-text" id="progressText"></div>
+            <div class="progress-text" id="progressText" role="status"></div>
+            <div id="uploadQueue"></div>
           </div>
         </div>
         <p class="file-message" id="fileMessage" aria-live="polite"></p>
@@ -1203,6 +1223,8 @@ PAGE = """<!DOCTYPE html>
     showError(fileError, "");
     showError(agentError, "");
     fileMessage.textContent = "";
+    el("progressWrap").classList.remove("visible");
+    el("uploadQueue").replaceChildren();
     setStatus("Loading your files...");
     var start = currentSprite
       ? loadFiles()
@@ -1309,7 +1331,7 @@ PAGE = """<!DOCTYPE html>
 
   function uploadOne(file, extract, onProgress) {
     return new Promise(function (resolve, reject) {
-      var url = "/api/files/upload?name=" + encodeURIComponent(file.name)
+      var url = "/api/files/upload?list=0&name=" + encodeURIComponent(file.name)
         + (extract ? "&extract=1" : "");
       var xhr = new XMLHttpRequest();
       xhr.open("POST", url, true);
@@ -1339,78 +1361,108 @@ PAGE = """<!DOCTYPE html>
     });
   }
 
-  el("uploadBtn").addEventListener("click", function () {
-    var input = el("fileInput");
-    var files = Array.prototype.slice.call(input.files || []);
-    if (!files.length) {
-      showError(fileError, "Choose at least one file first.");
-      return;
-    }
-    var extract = el("extractZip").checked;
-    var total = files.reduce(function (sum, f) { return sum + f.size; }, 0);
-    var doneBytes = 0;
-    var results = [];
+  var drop = el("dropZone");
+  var picker = el("fileInput");
+  el("uploadBtn").addEventListener("click", function () { picker.click(); });
+  picker.addEventListener("change", function () {
+    startUpload(Array.from(picker.files));
+    picker.value = "";
+  });
+  drop.addEventListener("dragover", function (event) {
+    event.preventDefault();
+    if (!picker.disabled) { drop.classList.add("dragging"); }
+  });
+  drop.addEventListener("dragleave", function (event) {
+    if (!drop.contains(event.relatedTarget)) { drop.classList.remove("dragging"); }
+  });
+  drop.addEventListener("drop", function (event) {
+    event.preventDefault();
+    drop.classList.remove("dragging");
+    startUpload(Array.from(event.dataTransfer.files));
+  });
 
+  async function startUpload(files) {
+    if (!files.length || picker.disabled) { return; }
     fileBusy = true;
     updateButtons();
     showError(fileError, "");
     fileMessage.textContent = "";
-    var wrap = el("progressWrap");
-    var bar = el("progressBar");
-    var text = el("progressText");
-    wrap.className = "progress-wrap visible";
-    bar.style.width = "0%";
-    text.textContent = "Preparing upload...";
-
-    ensureSprite().then(function () {
-      var chain = Promise.resolve();
-      files.forEach(function (file, index) {
-        chain = chain.then(function () {
-          text.textContent = "Uploading " + file.name
-            + " (" + (index + 1) + " of " + files.length + ")";
-          return uploadOne(file, extract, function (loaded) {
-            var pct = total > 0
-              ? Math.round(((doneBytes + loaded) / total) * 100)
-              : 100;
-            bar.style.width = pct + "%";
-            text.textContent = "Uploading " + file.name
-              + " (" + (index + 1) + " of " + files.length + "), "
-              + pct + "%";
-          }).then(function (data) {
-            doneBytes += file.size;
-            bar.style.width = (total > 0
-              ? Math.round((doneBytes / total) * 100) : 100) + "%";
-            if (data.sprite) {
-              currentSprite = data.sprite;
-              renderSession();
-            }
-            if (Array.isArray(data.files)) { renderFiles(data.files); }
-            if (data.result) { results.push(String(data.result)); }
+    var extract = el("extractZip").checked;
+    var queue = el("uploadQueue");
+    var summary = el("progressText");
+    queue.replaceChildren();
+    var statuses = files.map(function (file) {
+      var row = document.createElement("div");
+      row.className = "upload-row";
+      var label = document.createElement("span");
+      label.textContent = file.name;
+      label.title = file.name;
+      var status = document.createElement("strong");
+      status.textContent = "Queued";
+      row.append(label, status);
+      queue.append(row);
+      return status;
+    });
+    var next = 0;
+    var saved = 0;
+    var errors = [];
+    var extracted = [];
+    function progress() {
+      summary.textContent = saved + " of " + files.length + " saved to your Sprite";
+      el("progressBar").style.width = (100 * saved / files.length) + "%";
+    }
+    async function worker() {
+      while (next < files.length) {
+        var index = next++;
+        var file = files[index];
+        var status = statuses[index];
+        var unzip = extract && file.name.toLowerCase().endsWith(".zip");
+        status.textContent = "Sending…";
+        try {
+          var data = await uploadOne(file, unzip, function (loaded) {
+            status.textContent = loaded >= file.size
+              ? (unzip ? "Saving and extracting…" : "Saving…")
+              : "Sending " + Math.floor(100 * loaded / file.size) + "%";
           });
-        });
-      });
-      return chain;
-    }).then(function () {
-      text.textContent = "Upload complete.";
-      fileMessage.textContent = results.length
-        ? results.join(" ")
-        : (files.length === 1
-            ? "Uploaded " + files[0].name + "."
-            : "Uploaded " + files.length + " files.");
-      input.value = "";
-      return loadFiles().catch(function () { return null; });
-    }).catch(function (err) {
-      showError(fileError, repairHint(err));
-      text.textContent = "Upload stopped.";
-    }).finally(function () {
+          status.textContent = "Saved";
+          if (unzip) { extracted.push(data.result); }
+          saved++;
+          progress();
+        } catch (err) {
+          status.textContent = "Failed";
+          errors.push(file.name + " — " + err.message);
+        }
+      }
+    }
+
+    el("progressWrap").classList.add("visible");
+    summary.textContent = "Preparing your Sprite…";
+    el("progressBar").style.width = "0%";
+    try {
+      await ensureSprite();
+      progress();
+      // Preserve overwrite order when two inputs might target the same path.
+      var names = files.map(function (f) { return f.name.trim(); });
+      var sequential = new Set(names).size !== files.length ||
+        (extract && names.some(function (name) { return name.toLowerCase().endsWith(".zip"); }));
+      var count = sequential ? 1 : Math.min(3, files.length);
+      await Promise.all(Array.from({length: count}, worker));
+      summary.textContent = "Refreshing files…";
+      await loadFiles();
+      if (!errors.length) {
+        fileMessage.textContent = extracted.join(" ") || (saved === 1
+          ? "Uploaded " + files[0].name + "." : "Uploaded " + saved + " files.");
+      }
+    } catch (err) {
+      errors.push(repairHint(err));
+    } finally {
+      progress();
+      if (errors.length) { showError(fileError, errors.join(" ")); }
+      else { el("progressWrap").classList.remove("visible"); }
       fileBusy = false;
       updateButtons();
-      setTimeout(function () {
-        wrap.className = "progress-wrap";
-        bar.style.width = "0%";
-      }, 1600);
-    });
-  });
+    }
+  }
 
   function deleteFile(path) {
     if (!path || fileBusy || setupBusy) { return; }

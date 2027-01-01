@@ -389,12 +389,15 @@ class Handler(BaseHTTPRequestHandler):
             )
         if not data:
             return self._error(400, "empty upload")
-        sprite = self._ensure_sprite(user)
+        sprite = user["sprite"]
+        if not sprite or user.get("sprite_status") != "ready":
+            sprite = self._ensure_sprite(user)
         result = sprites.upload_file(sprite, name, data, extract=extract)
-        self._send_json(
-            200,
-            {"sprite": sprite, "result": result, "files": sprites.list_files(sprite)},
-        )
+        response = {"sprite": sprite, "result": result}
+        # Batch clients refresh once, after all writes have settled.
+        if query.get("list") != ["0"]:
+            response["files"] = sprites.list_files(sprite)
+        self._send_json(200, response)
 
     def download(self, query):
         user = self._require_user()

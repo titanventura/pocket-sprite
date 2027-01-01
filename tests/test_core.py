@@ -1,4 +1,5 @@
 import http.cookiejar
+import io
 import json
 import os
 import sqlite3
@@ -7,6 +8,7 @@ import tempfile
 import threading
 import urllib.request
 import zipfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.pop("GEMINI_CONNECTOR_BASE_URL", None)
@@ -86,6 +88,50 @@ def test_db_limits():
     assert not db.use_run(user["id"], 1)
 
 
+def test_native_upload():
+    from app.config import Config
+    from app.sprites import SpritesClient
+    client = SpritesClient(Config(sprites_token="test", sprites_api="https://example.test"))
+    payload = bytes(range(256)) * 4096
+    with patch("urllib.request.urlopen") as send:
+        send.return_value = io.BytesIO(json.dumps({"size": len(payload)}).encode())
+        client.upload_file("demo", "../a & b+.bin", payload, extract=True)
+        send.assert_called_once()
+        req = send.call_args.args[0]
+        assert req.get_method() == "PUT" and req.data == payload
+        assert req.get_header("Content-type") == "application/octet-stream"
+        assert req.full_url == ("https://example.test/v1/sprites/demo/fs/write"
+                                "?path=%2Fhome%2Fsprite%2Fworkspace%2Fa+%26+b%2B.bin")
+        send.return_value = io.BytesIO(b'{"size": 1}')
+        try:
+            client.upload_file("demo", "short.bin", payload)
+            raise AssertionError("short write reported as complete")
+        except RuntimeError as exc:
+            assert "full upload" in str(exc)
+
+
+def test_large_upload():
+    from app.config import Config
+    from app.sprites import SpritesClient
+    client = SpritesClient(Config(sprites_token="test"))
+    with patch("app.sprites.WRITE_BYTES", 3), patch.object(client, "_write_file") as write, \
+            patch.object(client, "_exec_python", return_value="RESULT:ok") as join, \
+            patch.object(client, "exec") as cleanup:
+        client.upload_file("demo", "large.bin", b"1234567")
+        assert [call.args[2] for call in write.call_args_list] == [b"123", b"456", b"7"]
+        assert join.call_args.args[-3:] == ("large.bin", "3", "7")
+        cleanup.assert_not_called()
+        write.side_effect = [None, OSError("interrupted")]
+        try:
+            client.upload_file("demo", "large.bin", b"1234567")
+            raise AssertionError("incomplete transfer succeeded")
+        except OSError:
+            pass
+        join.assert_called_once()
+        cleanup.assert_called_once()
+        assert write.call_args.args[1].split("/")[0] in cleanup.call_args.args[1]
+
+
 def test_http_end_to_end_mock():
     """Register, persistent cookie, upload any file, list, download,
     agent shell task, download its output. Mock sprites, offline model."""
@@ -140,7 +186,20 @@ def test_http_end_to_end_mock():
             "account", "creating", "installing", "connecting", "ready"]
         assert all(s["state"] == "done" for s in status["steps"])
         assert call("/api/me")["user"]["sprite_status"] == "ready"
-        call("/api/files/upload?name=notes.txt", raw=b"hello pocket")
+        from app.server import sprites
+        with patch.object(sprites, "ensure") as ensure:
+            result = call("/api/files/upload?name=notes.txt", raw=b"hello pocket")
+            assert result["files"][0]["path"] == "notes.txt"
+            with patch.object(sprites, "list_files") as listing:
+                result = call("/api/files/upload?name=batch.txt&list=0", raw=b"batch")
+                assert "files" not in result and result["sprite"]
+                listing.assert_not_called()
+            ensure.assert_not_called()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("nested/hello.txt", "hello")
+        call("/api/files/upload?name=files.zip&extract=1&list=0", raw=buf.getvalue())
+        assert call("/api/files/download?path=nested/hello.txt") == b"hello"
         files = call("/api/files")["files"]
         assert any(f["path"] == "notes.txt" for f in files)
         assert call("/api/files/download?path=notes.txt") == b"hello pocket"
@@ -570,6 +629,8 @@ if __name__ == "__main__":
     test_shell_tool_and_outputs()
     test_auth_register_login_and_legacy_claim()
     test_db_limits()
+    test_native_upload()
+    test_large_upload()
     test_http_end_to_end_mock()
     test_inspect_and_merge_subset()
     test_step_budget_and_cancel()

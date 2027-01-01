@@ -2,7 +2,7 @@
 
 Real mode: create a Sprite through the Sprites API, set up the agent
 service inside it, and reach it by executing commands on that Sprite.
-Files move through exec as base64. The agent port is never exposed
+Uploads use the filesystem API. The agent port is never exposed
 publicly.
 
 Mock mode (no token): one local folder per user and the same agent
@@ -27,10 +27,8 @@ DEFAULT_MODELS = (
     "prime-intellect/intellect-4:free,"
     "google/gemma-4-31b-it:free"
 )
-# Base64 characters per exec call when uploading. The command travels
-# in a URL query string, so this stays well clear of URL limits while
-# needing far fewer round trips than the old 20000.
-UPLOAD_CHUNK = 60000
+# Keep individual writes below the relay limit (25 MiB PUTs returned 502).
+WRITE_BYTES = 8 * 1024 * 1024
 DOWNLOAD_CAP_BYTES = 25 * 1024 * 1024
 
 
@@ -131,35 +129,48 @@ else:
     print("OK")
 """
 
-_FINALIZE_UPLOAD_SCRIPT = """
-import base64, os, sys, zipfile
+_JOIN_UPLOAD_SCRIPT = """
+import os, shutil, sys
+root = os.path.expanduser("~/workspace")
+folder = os.path.join(root, sys.argv[1])
+target = os.path.join(root, sys.argv[2])
+count, expected = map(int, sys.argv[3:])
+tmp = os.path.join(folder, "complete")
+with open(tmp, "xb") as output:
+    for i in range(count):
+        with open(os.path.join(folder, str(i)), "rb") as part:
+            shutil.copyfileobj(part, output)
+if os.path.getsize(tmp) != expected:
+    print("ERROR:incomplete upload")
+    sys.exit(0)
+os.replace(tmp, target)
+shutil.rmtree(folder)
+print("RESULT:ok")
+"""
+
+_EXTRACT_UPLOAD_SCRIPT = """
+import os, sys, zipfile
 root = os.path.abspath(os.path.expanduser("~/workspace"))
-b64_path = os.path.join(root, sys.argv[1])
-filename = os.path.basename(sys.argv[2])
-extract = sys.argv[3] == "1"
-with open(b64_path, "rb") as fh:
-    data = base64.b64decode(fh.read())
-os.remove(b64_path)
+filename = os.path.basename(sys.argv[1])
 target = os.path.join(root, filename)
-with open(target, "wb") as fh:
-    fh.write(data)
-message = "Uploaded " + filename + "."
-if extract and filename.lower().endswith(".zip"):
-    count = 0
-    with zipfile.ZipFile(target) as archive:
-        for member in archive.namelist():
-            dest = os.path.abspath(os.path.join(root, member))
-            if dest != root and not dest.startswith(root + os.sep):
-                print("ERROR:zip entry escapes the workspace: " + member)
-                sys.exit(0)
-            if not member.endswith("/"):
-                count += 1
-        for member in archive.namelist():
-            parts = member.split("/")
-            if "__MACOSX" in parts or any(x.startswith(".") for x in parts):
-                continue
-            archive.extract(member, root)
-    message = "Uploaded " + filename + " and extracted " + str(count) + " files."
+if not zipfile.is_zipfile(target):
+    print("ERROR:invalid ZIP file")
+    sys.exit(0)
+count = 0
+with zipfile.ZipFile(target) as archive:
+    for member in archive.namelist():
+        dest = os.path.abspath(os.path.join(root, member))
+        if dest != root and not dest.startswith(root + os.sep):
+            print("ERROR:zip entry escapes the workspace: " + member)
+            sys.exit(0)
+        if not member.endswith("/"):
+            count += 1
+    for member in archive.namelist():
+        parts = member.split("/")
+        if "__MACOSX" in parts or any(x.startswith(".") for x in parts):
+            continue
+        archive.extract(member, root)
+message = "Uploaded " + filename + " and extracted " + str(count) + " files."
 print("RESULT:" + message)
 """
 
@@ -363,6 +374,38 @@ curl -s -m 5 localhost:8080/health || true
             raise ValueError("path escapes the workspace")
         return target
 
+    def _write_file(self, sprite_name, name, data):
+        query = urllib.parse.urlencode({"path": "/home/sprite/workspace/" + name})
+        req = urllib.request.Request(
+            f"{self.config.sprites_api}/v1/sprites/{sprite_name}/fs/write?{query}",
+            data=data, method="PUT",
+            headers={
+                "Authorization": f"Bearer {self.config.sprites_token}",
+                "Content-Type": "application/octet-stream",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            if json.load(resp).get("size") != len(data):
+                raise RuntimeError("Sprite did not confirm the full upload")
+
+    def _write_large_file(self, sprite_name, name, data):
+        folder = ".pocket-upload-" + secrets.token_hex(12)
+        parts = range(0, len(data), WRITE_BYTES)
+        try:
+            for i, start in enumerate(parts):
+                self._write_file(sprite_name, f"{folder}/{i}", data[start:start + WRITE_BYTES])
+            out = self._exec_python(sprite_name, _JOIN_UPLOAD_SCRIPT, folder, name,
+                                    str(len(parts)), str(len(data)))
+            if self._marked(out, "RESULT:") != "ok":
+                raise RuntimeError("Sprite could not assemble the upload")
+        except Exception:
+            # Only remove this request's randomly generated staging directory.
+            try:
+                self.exec(sprite_name, f"rm -rf -- ~/workspace/{folder}")
+            except Exception:
+                pass
+            raise
+
     def upload_file(self, sprite_name, filename, data, extract=False):
         """Store one file in the workspace. Returns a result message."""
         name = _basename(filename)
@@ -377,22 +420,13 @@ curl -s -m 5 localhost:8080/health || true
                 count = _extract_zip(workspace, target)
                 return f"Uploaded {name} and extracted {count} files."
             return f"Uploaded {name}."
-        encoded = base64.b64encode(data).decode()
-        temp = f".pocket-upload-{secrets.token_hex(6)}.b64"
-        self.exec(
-            sprite_name,
-            f"mkdir -p ~/workspace && rm -f ~/workspace/{temp}",
-        )
-        for i in range(0, len(encoded), UPLOAD_CHUNK):
-            chunk = encoded[i:i + UPLOAD_CHUNK]
-            self.exec(sprite_name, f"printf %s '{chunk}' >> ~/workspace/{temp}")
-        out = self._exec_python(
-            sprite_name,
-            _FINALIZE_UPLOAD_SCRIPT,
-            temp,
-            name,
-            "1" if extract else "0",
-        )
+        if len(data) > WRITE_BYTES:
+            self._write_large_file(sprite_name, name, data)
+        else:
+            self._write_file(sprite_name, name, data)
+        if not (extract and name.lower().endswith(".zip")):
+            return f"Uploaded {name}."
+        out = self._exec_python(sprite_name, _EXTRACT_UPLOAD_SCRIPT, name)
         self._raise_for_error(out)
         result = self._marked(out, "RESULT:")
         if result is None:
