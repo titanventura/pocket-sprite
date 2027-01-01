@@ -19,7 +19,7 @@ import urllib.request
 
 from agent.tools import TOOLS, changed_files, list_files, snapshot
 
-AGENT_VERSION = "2"
+AGENT_VERSION = "3"
 MAX_STEPS = 12  # small, to conserve free model quota
 CONNECTOR_BASE_URL = os.environ.get("CONNECTOR_BASE_URL", "")
 

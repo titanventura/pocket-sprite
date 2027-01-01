@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-AGENT_VERSION = 2
+AGENT_VERSION = 3
 DEFAULT_MODELS = (
     "z-ai/glm-5.3:free,"
     "prime-intellect/intellect-4:free,"
@@ -231,16 +231,35 @@ class SpritesClient:
     # -- sprite setup ----------------------------------------------------
 
     def ensure(self, name):
-        """Create the Sprite if needed and make sure agent v2 is running."""
+        """Create the Sprite if needed and make sure the agent is current."""
+        return self.provision(name)
+
+    def provision(self, name, progress=None):
+        """Create the Sprite, install the agent, verify the model link.
+
+        progress(step) is called with "creating", "installing" and
+        "connecting" as each real stage starts, for the onboarding
+        wizard. Returns the sprite name.
+        """
+        def report(step):
+            if progress:
+                progress(step)
+
+        report("creating")
         if self.mock:
             os.makedirs(self.workspace(name), exist_ok=True)
+            report("installing")
+            report("connecting")
             return name
         try:
             self._api("/v1/sprites", {"name": name})
         except Exception:
             pass  # may already exist for this user
+        report("installing")
         health = self._health(name)
         if health and health.get("version") == AGENT_VERSION:
+            report("connecting")
+            self._check_model_link(health)
             return name  # current agent already set up
         gateway = (
             os.environ.get("CONNECTOR_GATEWAY_URL")
@@ -285,7 +304,19 @@ curl -s -m 5 localhost:8080/health || true
                 "agent setup did not reach version "
                 f"{AGENT_VERSION}: {out[-300:]}"
             )
+        report("connecting")
+        self._check_model_link(health)
         return name
+
+    @staticmethod
+    def _check_model_link(health):
+        """The connecting step: agent must report a configured connector
+        and a free model. No model call is made, to spare free quota."""
+        if not health.get("connector_configured"):
+            raise RuntimeError("agent has no model connector configured")
+        model = health.get("model") or ""
+        if model and not model.endswith(":free"):
+            raise RuntimeError(f"agent model {model} is not a free model")
 
     def create(self, name):
         """Old name for ensure(), kept for compatibility."""

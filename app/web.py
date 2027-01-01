@@ -1,4 +1,10 @@
-"""The one-page web UI. Plain HTML, CSS and JS, no build step."""
+"""The one-page web UI. Plain HTML, CSS and JS, no build step.
+
+Design follows the owner's website: creamy background with a subtle
+dot grid, chunky bordered cards with hard offset shadows, PostHog
+orange and yellow accents, sticker-style section labels and dark
+panel accents. Functional first, no marketing layout.
+"""
 
 PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -8,167 +14,165 @@ PAGE = """<!DOCTYPE html>
 <title>Pocket Sprite</title>
 <style>
   :root {
-    --bg: #faf7f2;
-    --surface: #ffffff;
-    --surface-soft: #fcfaf7;
-    --ink: #1c1917;
-    --muted: #6b6259;
-    --faint: #8a8178;
-    --border: #e5ddd2;
-    --border-strong: #d6cbbc;
-    --accent: #b3401e;
-    --accent-dark: #93320f;
-    --accent-soft: #fdf1ec;
-    --error-bg: #fdf2f2;
-    --error-border: #efc9c9;
-    --error-ink: #8f1d1d;
-    --ok-ink: #2f5d3a;
-    --radius: 8px;
+    --cream: #eeefe9;
+    --cream-2: #f7f7f0;
+    --paper: #fdfdf8;
+    --ink: #151515;
+    --body: #3f3f3a;
+    --muted: #6f6f66;
+    --line: #151515;
+    --orange: #f54e00;
+    --orange-dark: #c93e00;
+    --yellow: #f9bd2b;
+    --blue-soft: #bcd3ff;
+    --green: #2f9e44;
+    --green-soft: #d3f0da;
+    --red-soft: #fde3e3;
+    --red-ink: #8f1d1d;
+    --dots: #d8d9cd;
+    --dark-bg: #151515;
+    --dark-text: #e9e9df;
+    --dark-muted: #c9c9bd;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+      Roboto, Helvetica, Arial, sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo,
+      Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
   body {
     margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-      Helvetica, Arial, sans-serif;
-    font-size: 15px;
-    line-height: 1.55;
+    background-color: var(--cream);
+    background-image: radial-gradient(var(--dots) 1.1px, transparent 1.1px);
+    background-size: 22px 22px;
+    color: var(--body);
+    font-family: var(--sans);
+    font-size: 15.5px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
   }
-  a { color: var(--accent-dark); }
-  a:hover { color: var(--accent); }
+  ::selection { background: var(--yellow); color: var(--ink); }
+  a { color: var(--ink); }
+  a:hover { color: var(--orange); }
   button, input, textarea { font: inherit; }
   button { cursor: pointer; }
   button:disabled { cursor: not-allowed; opacity: 0.55; }
-  :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
+  :focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
 
-  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px 48px; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 0 24px 48px; }
 
-  /* Header */
-  header.site {
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
-  }
+  /* Header: chunky topbar card, same as the website */
+  header.site { padding: 22px 0 0; max-width: 1100px; margin: 0 auto; }
   .header-inner {
-    max-width: 1160px;
-    margin: 0 auto;
-    padding: 22px 24px 18px;
+    margin: 0 24px;
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
-    gap: 20px;
+    gap: 16px;
     flex-wrap: wrap;
+    background: var(--paper);
+    border: 1.5px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 18px;
+    box-shadow: 4px 4px 0 var(--line);
   }
-  .brand { display: flex; align-items: flex-start; gap: 12px; }
+  .brand { display: flex; align-items: center; gap: 12px; }
   .brand-mark {
-    width: 12px;
-    height: 12px;
-    margin-top: 10px;
-    background: var(--accent);
+    width: 34px;
+    height: 34px;
     flex: none;
+    display: grid;
+    place-items: center;
+    background: var(--yellow);
+    border: 1.5px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 2px 2px 0 var(--line);
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 16px;
+    color: var(--ink);
   }
   .wordmark {
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 30px;
-    line-height: 1.1;
-    font-weight: 700;
-    letter-spacing: -0.5px;
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 19px;
+    letter-spacing: -0.01em;
+    color: var(--ink);
     margin: 0;
+    line-height: 1.2;
   }
-  .tagline { margin: 3px 0 0; color: var(--muted); font-size: 14px; }
-  .session {
-    display: none;
-    align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
-    padding-bottom: 2px;
-  }
+  .tagline { margin: 1px 0 0; color: var(--muted); font-size: 13.5px; }
+  .session { display: none; align-items: center; gap: 12px; flex-wrap: wrap; }
   .session.visible { display: flex; }
   .session-meta { text-align: right; line-height: 1.35; }
-  .session-user { font-weight: 600; font-size: 14px; }
-  .session-sprite { color: var(--muted); font-size: 13px; }
+  .session-user { font-weight: 700; font-size: 14px; color: var(--ink); }
+  .session-sprite { color: var(--muted); font-size: 13px; font-family: var(--mono); }
 
   /* Buttons and fields */
   .btn {
     display: inline-block;
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
+    border: 1.5px solid var(--line);
+    background: var(--paper);
     color: var(--ink);
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 8px 16px;
     font-size: 14px;
-    font-weight: 600;
+    font-weight: 700;
     text-decoration: none;
     text-align: center;
+    box-shadow: 3px 3px 0 var(--line);
+    transition: transform 0.12s, box-shadow 0.12s;
   }
-  .btn:hover:not(:disabled) { border-color: var(--faint); }
-  .btn-primary {
-    background: var(--ink);
-    border-color: var(--ink);
-    color: #ffffff;
-  }
-  .btn-primary:hover:not(:disabled) {
-    background: #000000;
-    border-color: #000000;
-  }
-  .btn-accent {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #ffffff;
-  }
-  .btn-accent:hover:not(:disabled) {
-    background: var(--accent-dark);
-    border-color: var(--accent-dark);
-  }
-  .btn-small { padding: 5px 11px; font-size: 13px; }
-  .btn-quiet {
-    border-color: transparent;
-    background: transparent;
-    color: var(--muted);
-    font-weight: 600;
-  }
-  .btn-quiet:hover:not(:disabled) {
-    border-color: var(--border-strong);
+  .btn:hover:not(:disabled) {
+    transform: translate(-1px, -1px);
+    box-shadow: 4px 4px 0 var(--line);
     color: var(--ink);
   }
-  .btn-danger { color: var(--error-ink); }
-  .btn-danger:hover:not(:disabled) { border-color: var(--error-border); }
+  .btn:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 1px 1px 0 var(--line);
+  }
+  .btn-primary { background: var(--orange); color: #ffffff; }
+  .btn-primary:hover:not(:disabled) { color: #ffffff; }
+  .btn-dark { background: var(--ink); color: var(--dark-text); }
+  .btn-dark:hover:not(:disabled) { color: var(--dark-text); }
+  .btn-yellow { background: var(--yellow); color: var(--ink); }
+  .btn-small { padding: 5px 12px; font-size: 13px; box-shadow: 2px 2px 0 var(--line); }
+  .btn-small:hover:not(:disabled) { box-shadow: 3px 3px 0 var(--line); }
+  .btn-danger { color: var(--red-ink); }
+  .btn-danger:hover:not(:disabled) { color: var(--red-ink); }
 
-  .field-hint { font-weight: 400; color: #6b6257; }
+  .field-hint { font-weight: 400; color: var(--muted); }
   label.field-label {
     display: block;
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--ink);
     margin: 0 0 6px;
   }
   input[type="text"], input[type="password"], textarea {
     width: 100%;
-    border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    background: var(--surface);
+    border: 1.5px solid var(--line);
+    border-radius: 8px;
+    background: var(--paper);
     color: var(--ink);
     padding: 10px 12px;
     font-size: 15px;
   }
   input[type="text"]:focus, input[type="password"]:focus, textarea:focus {
-    border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent-soft);
+    outline: 2px solid var(--orange);
+    outline-offset: 1px;
   }
   textarea { min-height: 104px; resize: vertical; line-height: 1.5; }
-  input[type="file"] { width: 100%; font-size: 14px; color: var(--muted); }
-  input[type="checkbox"] { accent-color: var(--accent); }
+  input[type="file"] { width: 100%; font-size: 14px; color: var(--body); }
+  input[type="checkbox"] { accent-color: var(--orange); }
 
   .error-box {
     display: none;
-    background: var(--error-bg);
-    border: 1px solid var(--error-border);
-    color: var(--error-ink);
-    border-radius: 6px;
+    background: var(--red-soft);
+    border: 1.5px solid var(--line);
+    color: var(--red-ink);
+    border-radius: 8px;
     padding: 10px 12px;
     font-size: 14px;
     margin: 14px 0 0;
@@ -177,89 +181,174 @@ PAGE = """<!DOCTYPE html>
   }
   .error-box.visible { display: block; }
   .status-line {
-    color: var(--muted);
-    font-size: 14px;
-    min-height: 22px;
-    margin: 18px 0 0;
+    display: none;
+    background: var(--paper);
+    border: 1.5px solid var(--line);
+    border-radius: 10px;
+    box-shadow: 4px 4px 0 var(--line);
+    color: var(--body);
+    font-size: 14.5px;
+    padding: 12px 16px;
+    margin: 26px 0 0;
   }
-  .status-line strong { color: var(--ink); font-weight: 600; }
+  .status-line.visible { display: block; }
+  .status-line strong { color: var(--ink); }
+
+  /* Sticker-style section labels */
+  .sec-label {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink);
+    background: var(--yellow);
+    border: 1.5px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 11px;
+    box-shadow: 3px 3px 0 var(--line);
+    transform: rotate(-0.6deg);
+    margin-bottom: 16px;
+  }
+  .sec-label.blue { background: var(--blue-soft); transform: rotate(0.6deg); }
+  .sec-label.orange { background: var(--orange); color: #ffffff; }
+
+  /* Cards and panels */
+  .card, .panel {
+    background: var(--paper);
+    border: 1.5px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 5px 5px 0 var(--line);
+  }
+  .card { padding: 28px; }
+  .card h2, .panel h2 {
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    margin: 0 0 6px;
+    line-height: 1.2;
+  }
+  .card .lede { color: var(--muted); margin: 0 0 20px; font-size: 14.5px; }
 
   /* Auth */
-  .auth-shell { max-width: 430px; margin: 44px auto 0; }
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 26px;
-  }
-  .card h2 {
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 22px;
-    margin: 0 0 6px;
-    letter-spacing: -0.3px;
-  }
-  .card .lede { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+  .auth-shell { max-width: 450px; margin: 40px auto 0; }
   .field { margin-bottom: 16px; }
-  .auth-actions { display: flex; gap: 10px; margin-top: 20px; }
+  .auth-actions { display: flex; gap: 12px; margin-top: 20px; }
   .auth-actions .btn { flex: 1; padding: 11px 14px; }
   .auth-note {
-    margin-top: 20px;
-    background: var(--surface-soft);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--accent);
-    border-radius: 4px;
+    margin-top: 22px;
+    background: var(--cream-2);
+    border: 1.5px solid var(--line);
+    border-left: 6px solid var(--yellow);
+    border-radius: 8px;
     padding: 11px 13px;
     font-size: 13.5px;
-    color: var(--muted);
+    color: var(--body);
   }
   .auth-note strong { color: var(--ink); }
+
+  /* Onboarding wizard */
+  #wizardView { display: none; }
+  .wizard-shell { max-width: 560px; margin: 40px auto 0; }
+  .wizard-sprite {
+    display: none;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    color: var(--ink);
+    background: var(--cream-2);
+    border: 1.5px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 12px;
+    margin: 0 0 18px;
+    word-break: break-all;
+  }
+  .wizard-sprite.visible { display: block; }
+  .wizard-sprite .wizard-sprite-label {
+    font-family: var(--sans);
+    font-weight: 700;
+    color: var(--muted);
+    margin-right: 8px;
+  }
+  .wizard-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .wizard-step {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    border: 1.5px solid var(--line);
+    border-radius: 10px;
+    background: var(--cream-2);
+    padding: 13px 15px;
+  }
+  .wizard-step-label { font-weight: 700; color: var(--ink); font-size: 15px; }
+  .wizard-step-marker {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    border: 1.5px solid var(--line);
+    border-radius: 5px;
+    padding: 2px 9px;
+    background: var(--paper);
+    color: var(--muted);
+  }
+  .wizard-step.is-done { background: var(--green-soft); }
+  .wizard-step.is-done .wizard-step-marker { background: var(--green); color: #ffffff; }
+  .wizard-step.is-active {
+    background: var(--paper);
+    box-shadow: 4px 4px 0 var(--line);
+  }
+  .wizard-step.is-active .wizard-step-marker { background: var(--orange); color: #ffffff; }
+  .wizard-step.is-pending { opacity: 0.65; }
+  .wizard-step.is-pending .wizard-step-label { color: var(--muted); }
+  .wizard-step.is-failed { background: var(--red-soft); }
+  .wizard-step.is-failed .wizard-step-marker { background: var(--red-ink); color: #ffffff; }
+  .wizard-note { color: var(--muted); font-size: 13.5px; margin: 16px 0 0; }
+  .wizard-actions { display: flex; gap: 12px; margin-top: 22px; flex-wrap: wrap; }
+  .wizard-actions .btn { flex: 1; padding: 11px 14px; min-width: 150px; }
+  #wizardRetryBtn { display: none; }
+  #wizardRetryBtn.visible { display: inline-block; }
 
   /* App layout */
   #appView { display: none; }
   .panels {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
-    gap: 22px;
-    margin-top: 16px;
+    gap: 24px;
+    margin-top: 24px;
     align-items: start;
   }
-  .panel {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 24px;
-  }
+  .panel { padding: 24px; }
   .panel-head {
     display: flex;
-    align-items: baseline;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 14px;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 13px;
+    border-bottom: 1.5px solid var(--line);
+    padding-bottom: 14px;
     margin-bottom: 18px;
   }
-  .panel-head h2 {
-    font-family: Georgia, "Times New Roman", serif;
-    font-size: 20px;
-    margin: 0;
-    letter-spacing: -0.3px;
-  }
-  .panel-head p { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; }
+  .panel-head h2 { font-size: 21px; margin: 0; }
+  .panel-head p { margin: 3px 0 0; color: var(--muted); font-size: 13.5px; }
   .panel-section-label {
+    font-family: var(--mono);
     font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
+    font-weight: 600;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
-    color: var(--faint);
-    margin: 22px 0 10px;
+    color: var(--ink);
+    margin: 24px 0 10px;
   }
-  .panel-section-label:first-of-type { margin-top: 0; }
 
   /* Files */
   .upload-box {
-    border: 1px solid var(--border);
-    background: var(--surface-soft);
-    border-radius: 6px;
+    border: 1.5px solid var(--line);
+    background: var(--cream-2);
+    border-radius: 10px;
     padding: 16px;
   }
   .check-row {
@@ -268,75 +357,85 @@ PAGE = """<!DOCTYPE html>
     gap: 8px;
     margin: 13px 0 15px;
     font-size: 14px;
+    color: var(--body);
   }
   .check-row input { width: 16px; height: 16px; margin: 0; flex: none; }
   .progress-wrap { display: none; margin-top: 16px; }
   .progress-wrap.visible { display: block; }
   .progress-track {
-    height: 8px;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    background: var(--surface);
+    height: 14px;
+    border: 1.5px solid var(--line);
+    border-radius: 5px;
+    background: var(--paper);
     overflow: hidden;
   }
   .progress-fill {
     height: 100%;
     width: 0%;
-    background: var(--accent);
+    background: var(--orange);
     transition: width 0.15s ease;
   }
   .progress-text { font-size: 13px; color: var(--muted); margin-top: 7px; }
-  .file-message { font-size: 14px; color: var(--ok-ink); margin: 14px 0 0; }
+  .file-message { font-size: 14px; font-weight: 600; color: var(--green); margin: 14px 0 0; }
   .file-message:empty { display: none; }
 
   .table-scroll { overflow-x: auto; }
   table.files { width: 100%; border-collapse: collapse; font-size: 14px; }
   table.files th {
     text-align: left;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--faint);
+    color: var(--muted);
     padding: 0 10px 8px 0;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1.5px solid var(--line);
     white-space: nowrap;
   }
   table.files td {
-    padding: 11px 10px 11px 0;
-    border-bottom: 1px solid var(--border);
-    vertical-align: top;
+    padding: 12px 10px 12px 0;
+    border-bottom: 1px solid var(--dots);
+    vertical-align: middle;
   }
   table.files tr:last-child td { border-bottom: none; }
-  .file-name { font-weight: 600; word-break: break-all; }
-  .file-modified { color: var(--faint); font-size: 12.5px; margin-top: 1px; }
-  .file-size { color: var(--muted); white-space: nowrap; }
+  .file-name { font-weight: 700; color: var(--ink); word-break: break-all; }
+  .file-modified { color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+  .file-size { color: var(--body); font-family: var(--mono); font-size: 13px; white-space: nowrap; }
   .file-actions { white-space: nowrap; text-align: right; padding-right: 0 !important; }
-  .file-actions .btn { margin-left: 6px; }
+  .file-actions .btn { margin-left: 8px; }
   .empty-state {
     color: var(--muted);
     font-size: 14px;
-    border: 1px dashed var(--border-strong);
-    border-radius: 6px;
+    border: 1.5px dashed var(--line);
+    border-radius: 10px;
+    background: var(--cream-2);
     padding: 18px 16px;
     text-align: center;
   }
 
   /* Agent */
-  .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .examples { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 12px; }
   .example-btn {
-    border: 1px solid var(--border-strong);
-    background: var(--surface);
+    border: 1.5px solid var(--line);
+    background: var(--paper);
     color: var(--ink);
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 7px 12px;
     font-size: 13.5px;
+    font-weight: 600;
     text-align: left;
+    box-shadow: 2px 2px 0 var(--line);
+    transition: transform 0.12s, box-shadow 0.12s;
   }
   .example-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent-dark);
-    background: var(--accent-soft);
+    background: var(--yellow);
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0 var(--line);
+  }
+  .example-btn:active:not(:disabled) {
+    transform: translate(1px, 1px);
+    box-shadow: 1px 1px 0 var(--line);
   }
   .ask-row {
     display: flex;
@@ -345,62 +444,82 @@ PAGE = """<!DOCTYPE html>
     margin-top: 16px;
     flex-wrap: wrap;
   }
-  .ask-row .btn { padding: 10px 26px; }
-  .model-line { color: var(--faint); font-size: 13px; }
+  .ask-row .btn { padding: 10px 28px; }
+  .model-line { color: var(--muted); font-size: 13px; font-family: var(--mono); }
   .log {
-    border: 1px solid var(--border);
-    background: var(--surface-soft);
-    border-radius: 6px;
+    border: 1.5px solid var(--line);
+    background: var(--dark-bg);
+    color: var(--dark-text);
+    border-radius: 10px;
+    box-shadow: 4px 4px 0 rgba(21, 21, 21, 0.35);
     padding: 6px 16px;
     min-height: 150px;
     font-size: 14px;
   }
-  .log-placeholder { color: var(--muted); padding: 12px 0; margin: 0; }
-  .step { padding: 11px 0; border-bottom: 1px solid var(--border); }
+  .log-placeholder { color: var(--dark-muted); padding: 12px 0; margin: 0; }
+  .step { padding: 11px 0; border-bottom: 1px solid #33332c; }
   .step:last-child { border-bottom: none; }
   .step-tool {
+    font-family: var(--mono);
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: var(--accent-dark);
+    color: var(--yellow);
     margin-bottom: 3px;
     word-break: break-all;
   }
-  .step-result { white-space: pre-wrap; word-break: break-word; color: #38322c; }
+  .step-result { white-space: pre-wrap; word-break: break-word; color: var(--dark-text); }
   .summary-box { display: none; margin-top: 18px; }
   .summary-box.visible { display: block; }
-  .summary-text { white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .summary-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+    background: #fff3cf;
+    border: 1.5px solid var(--line);
+    border-radius: 10px;
+    padding: 13px 15px;
+    color: var(--ink);
+  }
   .outputs { display: none; margin-top: 18px; }
   .outputs.visible { display: block; }
-  .output-list { display: flex; flex-direction: column; gap: 8px; }
+  .output-list { display: flex; flex-direction: column; gap: 9px; }
   .output-link {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 14px;
-    border: 1px solid var(--border-strong);
-    border-radius: 6px;
+    border: 1.5px solid var(--line);
+    border-radius: 8px;
     padding: 10px 14px;
     text-decoration: none;
     color: var(--ink);
-    background: var(--surface);
+    background: var(--paper);
+    box-shadow: 3px 3px 0 var(--line);
+    transition: transform 0.12s, box-shadow 0.12s;
   }
-  .output-link:hover { border-color: var(--accent); }
-  .output-name { font-weight: 600; word-break: break-all; }
-  .output-meta { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .output-link:hover {
+    color: var(--ink);
+    background: var(--yellow);
+    transform: translate(-1px, -1px);
+    box-shadow: 4px 4px 0 var(--line);
+  }
+  .output-name { font-weight: 700; word-break: break-all; }
+  .output-meta { color: var(--body); font-size: 13px; font-weight: 600; white-space: nowrap; }
 
   footer.site {
-    margin-top: 34px;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
-    color: var(--faint);
-    font-size: 13px;
+    margin-top: 40px;
+    padding-top: 18px;
+    border-top: 1.5px solid var(--line);
+    color: var(--muted);
+    font-size: 13.5px;
     display: flex;
     justify-content: space-between;
     gap: 16px;
     flex-wrap: wrap;
   }
+  footer.site a { color: var(--muted); }
 
   @media (max-width: 880px) {
     .panels { grid-template-columns: minmax(0, 1fr); }
@@ -408,15 +527,17 @@ PAGE = """<!DOCTYPE html>
   }
   @media (max-width: 560px) {
     .wrap { padding: 0 16px 40px; }
-    .header-inner { padding: 18px 16px 14px; align-items: flex-start; }
-    .wordmark { font-size: 26px; }
+    header.site { padding-top: 16px; }
+    .header-inner { margin: 0 16px; padding: 12px 14px; }
     .session { width: 100%; justify-content: space-between; }
     .session-meta { text-align: left; }
-    .auth-shell { margin-top: 26px; }
+    .auth-shell, .wizard-shell { margin-top: 26px; }
     .card { padding: 22px 18px; }
-    .auth-actions { flex-direction: column; }
-    .file-actions .btn { display: block; margin: 0 0 6px auto; }
+    .auth-actions, .wizard-actions { flex-direction: column; }
+    .wizard-actions .btn { min-width: 0; width: 100%; }
+    .file-actions .btn { display: block; margin: 0 0 8px auto; }
     .ask-row .btn { width: 100%; }
+    .wizard-step { padding: 12px; }
   }
 </style>
 </head>
@@ -425,7 +546,7 @@ PAGE = """<!DOCTYPE html>
 <header class="site">
   <div class="header-inner">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true"></div>
+      <div class="brand-mark" aria-hidden="true">P</div>
       <div>
         <h1 class="wordmark">Pocket Sprite</h1>
         <p class="tagline">Your own small computer in the cloud, for your files.</p>
@@ -436,6 +557,7 @@ PAGE = """<!DOCTYPE html>
         <div class="session-user" id="sessionUser"></div>
         <div class="session-sprite" id="sessionSprite"></div>
       </div>
+      <button type="button" class="btn btn-small btn-yellow" id="repairBtn">Repair Sprite</button>
       <button type="button" class="btn btn-small" id="signOutBtn">Sign out</button>
     </div>
   </div>
@@ -446,6 +568,7 @@ PAGE = """<!DOCTYPE html>
   <!-- Auth view -->
   <section id="authView" class="auth-shell">
     <div class="card">
+      <span class="sec-label">Get started</span>
       <h2>Sign in</h2>
       <p class="lede">Upload files to your Sprite, then ask for what you
         need in plain words. Galleries, merged PDFs, resized images,
@@ -481,6 +604,28 @@ PAGE = """<!DOCTYPE html>
     </div>
   </section>
 
+  <!-- Onboarding wizard view -->
+  <section id="wizardView" class="wizard-shell">
+    <div class="card">
+      <span class="sec-label blue">Setting up</span>
+      <h2 id="wizardTitle">Setting up your Sprite</h2>
+      <p class="lede" id="wizardLede">We are creating your own small
+        computer and installing the agent on it. This takes a minute
+        or two, and you can safely refresh this page: setup carries
+        on and this screen picks up where it left off.</p>
+      <p class="wizard-sprite" id="wizardSprite"></p>
+      <ol class="wizard-steps" id="wizardSteps" aria-live="polite"></ol>
+      <div class="error-box" id="wizardError" role="alert"></div>
+      <p class="wizard-note" id="wizardNote">Keep this tab open if you
+        can. If anything fails, you can retry right here, nothing is
+        lost.</p>
+      <div class="wizard-actions">
+        <button type="button" class="btn btn-yellow" id="wizardRetryBtn">Retry setup</button>
+        <button type="button" class="btn btn-primary" id="wizardContinueBtn" disabled>Continue to your files</button>
+      </div>
+    </div>
+  </section>
+
   <!-- App view -->
   <section id="appView">
     <p class="status-line" id="statusLine" aria-live="polite"></p>
@@ -489,9 +634,10 @@ PAGE = """<!DOCTYPE html>
 
       <!-- Files panel -->
       <div class="panel" id="filesPanel">
+        <span class="sec-label">Files</span>
         <div class="panel-head">
           <div>
-            <h2>Files</h2>
+            <h2>Your files</h2>
             <p>Stored on your Sprite, ready for the agent.</p>
           </div>
           <button type="button" class="btn btn-small" id="refreshBtn">Refresh</button>
@@ -504,7 +650,7 @@ PAGE = """<!DOCTYPE html>
             <input type="checkbox" id="extractZip" checked>
             <span>Extract zip files after upload</span>
           </label>
-          <button type="button" class="btn btn-accent" id="uploadBtn">Upload</button>
+          <button type="button" class="btn btn-primary" id="uploadBtn">Upload</button>
           <div class="progress-wrap" id="progressWrap">
             <div class="progress-track">
               <div class="progress-fill" id="progressBar"></div>
@@ -536,9 +682,10 @@ PAGE = """<!DOCTYPE html>
 
       <!-- Agent panel -->
       <div class="panel" id="agentPanel">
+        <span class="sec-label blue">Agent</span>
         <div class="panel-head">
           <div>
-            <h2>Agent</h2>
+            <h2>Ask the agent</h2>
             <p>Ask in plain words. It works on your Sprite and reports back.</p>
           </div>
         </div>
@@ -561,7 +708,7 @@ PAGE = """<!DOCTYPE html>
         </div>
 
         <div class="ask-row">
-          <button type="button" class="btn btn-primary" id="askBtn">Ask</button>
+          <button type="button" class="btn btn-dark" id="askBtn">Ask</button>
           <span class="model-line" id="modelInfo"></span>
         </div>
         <div class="error-box" id="agentError" role="alert"></div>
@@ -589,6 +736,7 @@ PAGE = """<!DOCTYPE html>
   <footer class="site">
     <span>Pocket Sprite. One small computer per person.</span>
     <span>Your files stay on your Sprite until you delete them.</span>
+    <span>Design inspired by <a href="https://posthog.com" target="_blank" rel="noopener">PostHog</a></span>
   </footer>
 </main>
 
@@ -596,22 +744,44 @@ PAGE = """<!DOCTYPE html>
 (function () {
   "use strict";
 
+  var STEP_DEFS = [
+    { id: "account", label: "Account created" },
+    { id: "creating", label: "Creating your Sprite" },
+    { id: "installing", label: "Installing the agent" },
+    { id: "connecting", label: "Connecting the model" },
+    { id: "ready", label: "Ready" }
+  ];
+  var STATE_MARKERS = {
+    done: "Done",
+    active: "Working",
+    pending: "Waiting",
+    failed: "Failed"
+  };
+  var IN_PROGRESS = { creating: true, installing: true, connecting: true };
+
   var currentUser = null;
   var currentSprite = null;
+  var currentSpriteStatus = null;
   var authBusy = false;
   var setupBusy = false;
   var fileBusy = false;
   var askBusy = false;
+  var onboardingBusy = false;
+  var wizardReady = false;
+  var wizardFailed = false;
+  var pollTimer = null;
 
   function el(id) { return document.getElementById(id); }
 
   var authView = el("authView");
+  var wizardView = el("wizardView");
   var appView = el("appView");
   var sessionBox = el("sessionBox");
   var sessionUser = el("sessionUser");
   var sessionSprite = el("sessionSprite");
   var statusLine = el("statusLine");
   var authError = el("authError");
+  var wizardError = el("wizardError");
   var fileError = el("fileError");
   var agentError = el("agentError");
   var fileMessage = el("fileMessage");
@@ -664,12 +834,25 @@ PAGE = """<!DOCTYPE html>
 
   function setStatus(html) {
     statusLine.innerHTML = html || "";
+    statusLine.className = "status-line" + (html ? " visible" : "");
+  }
+
+  function repairHint(err) {
+    var message = (err && err.message) || "Something went wrong.";
+    if (message.indexOf("Repair Sprite") === -1) {
+      message += " Try the Repair Sprite button at the top of the page.";
+    }
+    return message;
   }
 
   function updateButtons() {
     el("signInBtn").disabled = authBusy;
     el("registerBtn").disabled = authBusy;
     el("signOutBtn").disabled = authBusy || setupBusy || fileBusy || askBusy;
+    el("repairBtn").disabled = authBusy || setupBusy || fileBusy || askBusy
+      || onboardingBusy;
+    el("wizardRetryBtn").disabled = onboardingBusy;
+    el("wizardContinueBtn").disabled = !wizardReady || onboardingBusy;
     var filesDisabled = setupBusy || fileBusy;
     el("uploadBtn").disabled = filesDisabled;
     el("refreshBtn").disabled = filesDisabled;
@@ -730,6 +913,189 @@ PAGE = """<!DOCTYPE html>
       : "Sprite not set up yet";
   }
 
+  function setCurrentUser(user) {
+    currentUser = user || {};
+    currentSprite = currentUser.sprite || null;
+    currentSpriteStatus = currentUser.sprite_status || null;
+    renderSession();
+  }
+
+  /* Onboarding wizard */
+
+  function fallbackSteps(status) {
+    var order = STEP_DEFS.map(function (step) { return step.id; });
+    var current = order.indexOf(status);
+    if (status === "ready") { current = order.length; }
+    if (current < 0) { current = 1; }
+    return STEP_DEFS.map(function (step, index) {
+      var state = "pending";
+      if (status === "ready" || index < current) { state = "done"; }
+      else if (index === current) {
+        state = status === "failed" ? "failed" : "active";
+      }
+      return { id: step.id, label: step.label, state: state };
+    });
+  }
+
+  function renderWizard(data) {
+    data = data || {};
+    var status = data.status || currentSpriteStatus || "not_started";
+    currentSpriteStatus = status;
+    if (data.sprite) {
+      currentSprite = data.sprite;
+      if (currentUser) { currentUser.sprite = data.sprite; }
+    }
+    if (currentUser) { currentUser.sprite_status = status; }
+    renderSession();
+
+    var spriteBox = el("wizardSprite");
+    if (currentSprite) {
+      spriteBox.innerHTML = "<span class=\\"wizard-sprite-label\\">Your Sprite</span>"
+        + escapeHtml(currentSprite);
+      spriteBox.className = "wizard-sprite visible";
+    } else {
+      spriteBox.textContent = "";
+      spriteBox.className = "wizard-sprite";
+    }
+
+    var steps = Array.isArray(data.steps) && data.steps.length
+      ? data.steps
+      : fallbackSteps(status);
+    var html = "";
+    steps.forEach(function (step) {
+      var state = STATE_MARKERS[step.state] ? step.state : "pending";
+      html += "<li class=\\"wizard-step is-" + state + "\\">"
+        + "<span class=\\"wizard-step-label\\">"
+        + escapeHtml(step.label || step.id || "") + "</span>"
+        + "<span class=\\"wizard-step-marker\\">"
+        + STATE_MARKERS[state] + "</span></li>";
+    });
+    el("wizardSteps").innerHTML = html;
+
+    wizardReady = status === "ready";
+    wizardFailed = status === "failed";
+    el("wizardTitle").textContent = wizardReady
+      ? "Your Sprite is ready"
+      : (wizardFailed ? "Setup hit a problem" : "Setting up your Sprite");
+    el("wizardLede").textContent = wizardReady
+      ? "Everything is installed and connected. Continue to your files whenever you are ready."
+      : (wizardFailed
+          ? "Something went wrong during setup. The step that failed is marked below. Retry and setup will pick up again."
+          : "We are creating your own small computer and installing the agent on it. This takes a minute or two, and you can safely refresh this page: setup carries on and this screen picks up where it left off.");
+    el("wizardNote").textContent = wizardReady
+      ? "Your Sprite keeps running between visits, and your files stay on it."
+      : "Keep this tab open if you can. If anything fails, you can retry right here, nothing is lost.";
+    showError(wizardError, wizardFailed
+      ? (data.error || "Setup failed. Please retry.")
+      : "");
+    el("wizardRetryBtn").className = "btn btn-yellow"
+      + (wizardFailed ? " visible" : "");
+    updateButtons();
+    return status;
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function schedulePoll() {
+    stopPolling();
+    pollTimer = setTimeout(pollOnboarding, 2000);
+  }
+
+  function pollOnboarding() {
+    pollTimer = null;
+    api("/api/onboarding/status")
+      .then(function (data) {
+        var status = renderWizard(data);
+        if (status === "not_started") {
+          startOnboarding();
+        } else if (status !== "ready" && status !== "failed") {
+          schedulePoll();
+        }
+      })
+      .catch(function (err) {
+        if (err.status === 401) {
+          showAuth();
+          return;
+        }
+        showError(wizardError, "Could not check setup progress: "
+          + err.message + " Retrying automatically.");
+        schedulePoll();
+      });
+  }
+
+  function startOnboarding() {
+    stopPolling();
+    onboardingBusy = true;
+    wizardReady = false;
+    wizardFailed = false;
+    showError(wizardError, "");
+    el("wizardRetryBtn").className = "btn btn-yellow";
+    renderWizard({
+      status: IN_PROGRESS[currentSpriteStatus]
+        ? currentSpriteStatus : "creating",
+      sprite: currentSprite
+    });
+    updateButtons();
+    return api("/api/onboarding/start", { method: "POST", body: {} })
+      .then(function (data) {
+        onboardingBusy = false;
+        var status = renderWizard(data);
+        if (status !== "ready" && status !== "failed") {
+          schedulePoll();
+        }
+      })
+      .catch(function (err) {
+        onboardingBusy = false;
+        if (err.status === 401) {
+          showAuth();
+          return;
+        }
+        wizardFailed = true;
+        el("wizardTitle").textContent = "Setup hit a problem";
+        showError(wizardError, "Could not start setup: " + err.message);
+        el("wizardRetryBtn").className = "btn btn-yellow visible";
+        updateButtons();
+      });
+  }
+
+  function showWizard(user, mode) {
+    if (user) { setCurrentUser(user); }
+    authView.style.display = "none";
+    appView.style.display = "none";
+    wizardView.style.display = "block";
+    renderSession();
+    wizardReady = false;
+    wizardFailed = false;
+    renderWizard({
+      status: currentSpriteStatus || "not_started",
+      sprite: currentSprite
+    });
+    if (mode === "poll") {
+      stopPolling();
+      pollOnboarding();
+    } else {
+      startOnboarding();
+    }
+  }
+
+  function routeUser(user) {
+    setCurrentUser(user);
+    if (currentSprite && currentSpriteStatus === "ready") {
+      showApp(currentUser);
+    } else if (IN_PROGRESS[currentSpriteStatus]) {
+      showWizard(currentUser, "poll");
+    } else {
+      showWizard(currentUser, "start");
+    }
+  }
+
+  /* Files and agent */
+
   function renderFiles(files) {
     files = Array.isArray(files) ? files : [];
     var empty = el("filesEmpty");
@@ -755,8 +1121,8 @@ PAGE = """<!DOCTYPE html>
         + "</td>"
         + "<td class=\\"file-size\\">" + escapeHtml(humanSize(file.size)) + "</td>"
         + "<td class=\\"file-actions\\">"
-        + "<a class=\\"btn btn-small\\" href=\\"" + escapeHtml(downloadUrl(path))
-        + "\\">Download</a>"
+        + "<a class=\\"btn btn-small btn-yellow\\" href=\\""
+        + escapeHtml(downloadUrl(path)) + "\\">Download</a>"
         + "<button type=\\"button\\" class=\\"btn btn-small btn-danger delete-btn\\""
         + " data-path=\\"" + escapeHtml(path) + "\\">Delete</button>"
         + "</td></tr>";
@@ -781,7 +1147,9 @@ PAGE = """<!DOCTYPE html>
   }
 
   function ensureSprite() {
-    if (currentSprite) { return Promise.resolve(currentSprite); }
+    if (currentSprite && currentSpriteStatus === "ready") {
+      return Promise.resolve(currentSprite);
+    }
     setupBusy = true;
     updateButtons();
     setStatus("<strong>Setting up your Sprite, this can take a minute.</strong>"
@@ -789,11 +1157,19 @@ PAGE = """<!DOCTYPE html>
     return api("/api/sprite/ensure", { method: "POST", body: {} })
       .then(function (data) {
         if (data.sprite) { currentSprite = data.sprite; }
+        currentSpriteStatus = "ready";
+        if (currentUser) {
+          currentUser.sprite = currentSprite;
+          currentUser.sprite_status = "ready";
+        }
         renderSession();
         setStatus("Your Sprite is ready"
           + (currentSprite ? ": <strong>" + escapeHtml(currentSprite) + "</strong>" : "")
           + ". Upload a file or ask the agent for something.");
         return currentSprite;
+      })
+      .catch(function (err) {
+        throw new Error(repairHint(err));
       })
       .finally(function () {
         setupBusy = false;
@@ -802,18 +1178,24 @@ PAGE = """<!DOCTYPE html>
   }
 
   function showAuth() {
+    stopPolling();
     currentUser = null;
     currentSprite = null;
+    currentSpriteStatus = null;
+    wizardReady = false;
+    wizardFailed = false;
     authView.style.display = "block";
+    wizardView.style.display = "none";
     appView.style.display = "none";
     renderSession();
     updateButtons();
   }
 
   function showApp(user) {
-    currentUser = user || {};
-    currentSprite = currentUser.sprite || null;
+    stopPolling();
+    if (user) { setCurrentUser(user); }
     authView.style.display = "none";
+    wizardView.style.display = "none";
     appView.style.display = "block";
     renderSession();
     showError(fileError, "");
@@ -830,7 +1212,7 @@ PAGE = """<!DOCTYPE html>
       }
     }).catch(function (err) {
       setStatus("");
-      showError(fileError, err.message);
+      showError(fileError, repairHint(err));
     });
   }
 
@@ -845,13 +1227,19 @@ PAGE = """<!DOCTYPE html>
     updateButtons();
     showError(authError, "");
     var body = { username: username, password: password };
-    if (path === "/api/register") {
+    var isRegister = path === "/api/register";
+    if (isRegister) {
       body.invite_code = el("inviteCode").value.trim();
     }
     api(path, { method: "POST", body: body })
       .then(function (data) {
         el("password").value = "";
-        showApp(data.user || data);
+        var user = data.user || data;
+        if (isRegister) {
+          showWizard(user, "start");
+        } else {
+          routeUser(user);
+        }
       })
       .catch(function (err) {
         showError(authError, err.message);
@@ -870,7 +1258,19 @@ PAGE = """<!DOCTYPE html>
     authRequest("/api/register");
   });
 
+  el("wizardRetryBtn").addEventListener("click", function () {
+    startOnboarding();
+  });
+  el("wizardContinueBtn").addEventListener("click", function () {
+    if (!wizardReady) { return; }
+    showApp(currentUser);
+  });
+  el("repairBtn").addEventListener("click", function () {
+    showWizard(currentUser, "start");
+  });
+
   el("signOutBtn").addEventListener("click", function () {
+    stopPolling();
     authBusy = true;
     updateButtons();
     api("/api/logout", { method: "POST", body: {} })
@@ -898,7 +1298,7 @@ PAGE = """<!DOCTYPE html>
     showError(fileError, "");
     loadFiles()
       .then(function () { fileMessage.textContent = "File list refreshed."; })
-      .catch(function (err) { showError(fileError, err.message); })
+      .catch(function (err) { showError(fileError, repairHint(err)); })
       .finally(function () {
         fileBusy = false;
         updateButtons();
@@ -960,8 +1360,7 @@ PAGE = """<!DOCTYPE html>
     bar.style.width = "0%";
     text.textContent = "Preparing upload...";
 
-    var ready = currentSprite ? Promise.resolve() : ensureSprite();
-    ready.then(function () {
+    ensureSprite().then(function () {
       var chain = Promise.resolve();
       files.forEach(function (file, index) {
         chain = chain.then(function () {
@@ -999,7 +1398,7 @@ PAGE = """<!DOCTYPE html>
       input.value = "";
       return loadFiles().catch(function () { return null; });
     }).catch(function (err) {
-      showError(fileError, err.message);
+      showError(fileError, repairHint(err));
       text.textContent = "Upload stopped.";
     }).finally(function () {
       fileBusy = false;
@@ -1063,7 +1462,7 @@ PAGE = """<!DOCTYPE html>
         + escapeHtml(downloadUrl(path)) + "\\">"
         + "<span class=\\"output-name\\">" + escapeHtml(path) + "</span>"
         + "<span class=\\"output-meta\\">"
-        + (size ? escapeHtml(size) + " &middot; " : "")
+        + (size ? escapeHtml(size) + " - " : "")
         + "Download</span></a>";
     });
     outputsEl.innerHTML = html;
@@ -1087,8 +1486,7 @@ PAGE = """<!DOCTYPE html>
       + "The agent is running on your Sprite, this can take a little "
       + "while.</p>";
 
-    var ready = currentSprite ? Promise.resolve() : ensureSprite();
-    ready.then(function () {
+    ensureSprite().then(function () {
       return api("/api/ask", { method: "POST", body: { prompt: prompt } });
     }).then(function (data) {
       renderSteps(data.steps);
@@ -1106,7 +1504,7 @@ PAGE = """<!DOCTYPE html>
     }).catch(function (err) {
       logBox.innerHTML = "<p class=\\"log-placeholder\\">That run did "
         + "not finish. The error is shown above the activity log.</p>";
-      showError(agentError, err.message);
+      showError(agentError, repairHint(err));
     }).finally(function () {
       askBusy = false;
       updateButtons();
@@ -1134,7 +1532,7 @@ PAGE = """<!DOCTYPE html>
   api("/api/me")
     .then(function (data) {
       if (data && data.user) {
-        showApp(data.user);
+        routeUser(data.user);
       } else {
         showAuth();
       }

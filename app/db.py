@@ -101,7 +101,9 @@ class DB:
                 sprite TEXT,
                 created_at INTEGER NOT NULL,
                 password_hash TEXT,
-                sprite_status TEXT
+                sprite_status TEXT,
+                sprite_error TEXT,
+                sprite_updated_at INTEGER
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
@@ -122,7 +124,8 @@ class DB:
     def _migrate(self):
         """Add columns that older databases on the volume may not have."""
         wanted = {
-            "users": {"password_hash": "TEXT", "sprite_status": "TEXT"},
+            "users": {"password_hash": "TEXT", "sprite_status": "TEXT",
+                      "sprite_error": "TEXT", "sprite_updated_at": "INTEGER"},
             "sessions": {"expires_at": "INTEGER"},
         }
         for table, columns in wanted.items():
@@ -224,13 +227,21 @@ class DB:
             self.conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
             self.conn.commit()
 
-    def set_sprite(self, user_id, sprite_name, status="ready"):
+    def set_sprite(self, user_id, sprite_name, status="ready", error=None):
         with _lock:
             self.conn.execute(
-                "UPDATE users SET sprite = ?, sprite_status = ? WHERE id = ?",
-                (sprite_name, status, user_id),
+                "UPDATE users SET sprite = ?, sprite_status = ?, "
+                "sprite_error = ?, sprite_updated_at = ? WHERE id = ?",
+                (sprite_name, status, error, int(time.time()), user_id),
             )
             self.conn.commit()
+
+    def get_user(self, user_id):
+        with _lock:
+            row = self.conn.execute(
+                "SELECT * FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            return _public(row) if row else None
 
     def sprite_count(self):
         with _lock:

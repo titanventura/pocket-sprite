@@ -129,6 +129,16 @@ def test_http_end_to_end_mock():
                                      "invite_code": "test-invite"})
         assert out["user"]["username"] == "tester"
         assert call("/api/me")["user"]["username"] == "tester"  # cookie persists
+        status = call("/api/onboarding/start", {})
+        for _ in range(50):
+            if status["status"] in ("ready", "failed"):
+                break
+            status = call("/api/onboarding/status")
+        assert status["status"] == "ready", status
+        assert [s["id"] for s in status["steps"]] == [
+            "account", "creating", "installing", "connecting", "ready"]
+        assert all(s["state"] == "done" for s in status["steps"])
+        assert call("/api/me")["user"]["sprite_status"] == "ready"
         call("/api/files/upload?name=notes.txt", raw=b"hello pocket")
         files = call("/api/files")["files"]
         assert any(f["path"] == "notes.txt" for f in files)

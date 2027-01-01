@@ -32,7 +32,56 @@ INVITE_WINDOW_SECONDS = 3600
 
 
 def _public_user(user):
-    return {"username": user["name"], "sprite": user["sprite"]}
+    return {
+        "username": user["name"],
+        "sprite": user["sprite"],
+        "sprite_status": user.get("sprite_status") or "not_started",
+    }
+
+
+# Onboarding wizard steps, in order. Status values in the DB match the
+# step ids, plus "not_started", "ready" and "failed".
+ONBOARDING_STEPS = [
+    ("account", "Account created"),
+    ("creating", "Creating your Sprite"),
+    ("installing", "Installing the agent"),
+    ("connecting", "Connecting the model"),
+    ("ready", "Ready"),
+]
+_active_onboarding = set()
+_onboarding_lock = threading.Lock()
+
+
+def _onboarding_payload(user):
+    status = user.get("sprite_status") or "not_started"
+    order = [step_id for step_id, _label in ONBOARDING_STEPS]
+    if status == "ready":
+        current = len(order)
+    elif status in order:
+        current = order.index(status)
+    elif status == "failed":
+        # sprite_error is stored as "step: message" for failed runs.
+        failed_step = (user.get("sprite_error") or "").split(":", 1)[0]
+        current = order.index(failed_step) if failed_step in order else 1
+    else:  # not_started
+        current = 1
+    steps = []
+    for index, (step_id, label) in enumerate(ONBOARDING_STEPS):
+        if status == "ready" or index < current:
+            state = "done"
+        elif index == current:
+            state = "failed" if status == "failed" else "active"
+        else:
+            state = "pending"
+        steps.append({"id": step_id, "label": label, "state": state})
+    return {
+        "sprite": user["sprite"],
+        "status": status,
+        "step": order[min(current, len(order) - 1)],
+        "error": (user.get("sprite_error") or "").split(": ", 1)[-1]
+        if status == "failed" else user.get("sprite_error"),
+        "steps": steps,
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -143,6 +192,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, PAGE.encode(), "text/html; charset=utf-8")
             elif parsed.path == "/api/me":
                 self.me()
+            elif parsed.path == "/api/onboarding/status":
+                self.onboarding_status()
             elif parsed.path == "/api/files":
                 self.list_files()
             elif parsed.path == "/api/files/download":
@@ -161,6 +212,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/login": lambda: self.login(),
                 "/api/logout": lambda: self.logout(),
                 "/api/sprite/ensure": lambda: self.ensure_sprite(),
+                "/api/onboarding/start": lambda: self.onboarding_start(),
                 "/api/files/upload": lambda: self.upload(query),
                 "/api/files/delete": lambda: self.delete_file(),
                 "/api/ask": lambda: self.ask(),
@@ -254,6 +306,61 @@ class Handler(BaseHTTPRequestHandler):
         self._body_bytes(MAX_JSON_BYTES)
         name = self._ensure_sprite(user)
         self._send_json(200, {"sprite": name, "status": "ready"})
+
+    def onboarding_status(self):
+        user = self._require_user()
+        if not user:
+            return
+        status = user.get("sprite_status") or "not_started"
+        # A run that was in progress but has no live worker and has not
+        # updated for a while was interrupted, e.g. by a restart. Mark
+        # it failed so the wizard offers a retry instead of spinning.
+        if status in ("creating", "installing", "connecting"):
+            with _onboarding_lock:
+                active = user["id"] in _active_onboarding
+            updated = user.get("sprite_updated_at") or 0
+            if not active and time.time() - updated > 120:
+                db.set_sprite(user["id"], user["sprite"], "failed",
+                              f"{status}: Setup was interrupted. Please retry.")
+                user = db.get_user(user["id"])
+        self._send_json(200, _onboarding_payload(user))
+
+    def onboarding_start(self):
+        user = self._require_user()
+        if not user:
+            return
+        self._body_bytes(MAX_JSON_BYTES)
+        with _onboarding_lock:
+            if user["id"] in _active_onboarding:
+                return self._send_json(200, _onboarding_payload(user))
+            _active_onboarding.add(user["id"])
+        name = user["sprite"] or sprite_name_for(user["name"], config.sprite_prefix)
+        if not user["sprite"] and db.sprite_count() >= config.max_sprites:
+            with _onboarding_lock:
+                _active_onboarding.discard(user["id"])
+            return self._error(503, "Demo is full right now, please try later.")
+        db.set_sprite(user["id"], name, "creating")
+        threading.Thread(
+            target=self._run_onboarding, args=(user["id"], name), daemon=True
+        ).start()
+        self._send_json(200, _onboarding_payload(db.get_user(user["id"])))
+
+    @staticmethod
+    def _run_onboarding(user_id, name):
+        step = ["creating"]
+
+        def progress(current):
+            step[0] = current
+            db.set_sprite(user_id, name, current)
+
+        try:
+            sprites.provision(name, progress)
+            db.set_sprite(user_id, name, "ready")
+        except Exception as exc:
+            db.set_sprite(user_id, name, "failed", f"{step[0]}: {exc}")
+        finally:
+            with _onboarding_lock:
+                _active_onboarding.discard(user_id)
 
     def list_files(self):
         user = self._require_user()

@@ -2,7 +2,10 @@
 
 Your own little computer in the cloud, for your files.
 
-Create an account with a username and password, upload any files
+Create an account with a username, password and invite code. The
+signup wizard then creates your Sprite step by step (creating,
+installing the agent, connecting the model, ready) before you
+upload any files
 (zips can auto-extract), then just ask: "make a gallery from these
 photos", "merge these PDFs", "install a tool and convert this".
 An agent living on your personal Fly.io Sprite does the work. It
