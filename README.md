@@ -17,7 +17,8 @@ that account and keeps its Sprite.
 
 Built for Fly.io Hack-mas 2026. The agent runs on a Sprite and calls
 the model through a Sprites connector, so the API key never lands
-on the Sprite. It uses free OpenRouter models only (with fallbacks),
+on the Sprite. It uses free models only: Gemini Flash-Lite primary when its
+connector is configured, free OpenRouter models as fallback,
 so the demo costs nothing in model credits. Each request has an
 8 step budget, a 3 minute timeout and a cancel button, and tool
 outputs are capped, to stay inside the free model quota. Accounts, hashed

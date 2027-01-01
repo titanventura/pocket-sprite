@@ -20,12 +20,12 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-AGENT_VERSION = "4"
+AGENT_VERSION = "5"
 DEFAULT_MODELS = (
-    "google/gemma-4-31b-it:free,"
     "z-ai/glm-5.3:free,"
     "nvidia/nemotron-3-ultra-550b-a55b:free,"
-    "prime-intellect/intellect-4:free"
+    "prime-intellect/intellect-4:free,"
+    "google/gemma-4-31b-it:free"
 )
 # Base64 characters per exec call when uploading. The command travels
 # in a URL query string, so this stays well clear of URL limits while
@@ -281,6 +281,15 @@ class SpritesClient:
         # sprite-env splits --env values on commas, so pass the model
         # list semicolon separated; the agent accepts either.
         models_env = models.replace(",", ";")
+        gemini_gateway = os.environ.get("GEMINI_CONNECTOR_GATEWAY_URL", "")
+        gemini_models = os.environ.get(
+            "GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.6-flash")
+        gemini_env = ""
+        if gemini_gateway:
+            gemini_env = (
+                f"  --env {shlex.quote('GEMINI_CONNECTOR_BASE_URL=' + gemini_gateway)} \\\n"
+                f"  --env {shlex.quote('GEMINI_MODELS=' + gemini_models.replace(',', ';'))} \\\n"
+            )
         setup = f"""
 set -e
 cd ~
@@ -297,7 +306,7 @@ sprite-env services create agent --http-port 8080 --restart always \
   --env {shlex.quote('CONNECTOR_BASE_URL=' + gateway)} \
   --env {shlex.quote('MODEL=' + model)} \
   --env {shlex.quote('MODELS=' + models_env)} \
-  -- /bin/sh -lc "cd ~/pocket-sprite && python3 -m agent.server" >/dev/null
+{gemini_env}  -- /bin/sh -lc "cd ~/pocket-sprite && python3 -m agent.server" >/dev/null
 for i in 1 2 3 4 5 6 7 8 9 10; do
   out=$(curl -s -m 2 localhost:8080/health || true)
   case "$out" in *'"version": "{AGENT_VERSION}"'*|*'"version":"{AGENT_VERSION}"'*) echo "$out"; exit 0;; esac
@@ -329,7 +338,10 @@ curl -s -m 5 localhost:8080/health || true
         if not health.get("connector_configured"):
             raise RuntimeError("agent has no model connector configured")
         model = health.get("model") or ""
-        if model and not model.endswith(":free"):
+        # Free means an OpenRouter :free model or a Gemini Flash model
+        # on the free tier. Anything else could spend credits.
+        if model and not (model.endswith(":free")
+                          or model.startswith("gemini-")):
             raise RuntimeError(f"agent model {model} is not a free model")
 
     def create(self, name):

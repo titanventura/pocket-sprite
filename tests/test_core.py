@@ -228,6 +228,123 @@ def test_step_budget_and_cancel():
     finally:
         planner.CONNECTOR_BASE_URL, planner._ask_model = old_url, old_ask
 
+def test_model_order_and_reasoning_payload():
+    import agent.planner as planner
+    assert planner.DEFAULT_MODELS[0] == "z-ai/glm-5.3:free"
+    assert planner.DEFAULT_MODELS[-1] == "google/gemma-4-31b-it:free"
+    assert all(m.endswith(":free") for m in planner.DEFAULT_MODELS)
+    payload = planner._payload("z-ai/glm-5.3:free", [], True)
+    assert payload["reasoning"] == {"effort": "low", "exclude": True}
+    assert payload["max_tokens"] == 2000
+    assert "reasoning" not in planner._payload("m:free", [], True,
+                                               reasoning=False)
+
+
+def test_truncation_retry():
+    import agent.planner as planner
+    replies = [
+        {"choices": [{"finish_reason": "length",
+                      "message": {"role": "assistant", "content": None}}]},
+        {"choices": [{"finish_reason": "tool_calls",
+                      "message": {"role": "assistant", "content": None,
+                                  "tool_calls": [{"id": "1", "type": "function",
+                                      "function": {"name": "list_files",
+                                                   "arguments": "{}"}}]}}]},
+    ]
+    sent = []
+
+    class FakeResp:
+        def __init__(self, data):
+            self.data = data
+        def read(self):
+            return json.dumps(self.data).encode()
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(json.loads(req.data))
+        return FakeResp(replies[len(sent) - 1])
+
+    old_url = planner.CONNECTOR_BASE_URL
+    old_open = planner.urllib.request.urlopen
+    planner.CONNECTOR_BASE_URL = "http://connector.test"
+    planner.urllib.request.urlopen = fake_urlopen
+    try:
+        message, model, attempts = planner._ask_model(
+            [{"role": "user", "content": "hi"}], ["z-ai/glm-5.3:free"])
+        assert attempts == 2 and model == "z-ai/glm-5.3:free"
+        assert message["tool_calls"][0]["function"]["name"] == "list_files"
+        assert sent[0]["max_tokens"] == 2000
+        assert sent[1]["max_tokens"] == planner.RETRY_MAX_TOKENS
+        assert sent[0]["reasoning"]["effort"] == "low"
+    finally:
+        planner.CONNECTOR_BASE_URL = old_url
+        planner.urllib.request.urlopen = old_open
+
+
+def test_preinspection_in_first_message():
+    import agent.planner as planner
+    ws = tempfile.mkdtemp()
+    _make_pdf(os.path.join(ws, "insurance-policy.pdf"),
+              "Health insurance policy sample")
+    _make_pdf(os.path.join(ws, "pharmacy.pdf"), "Pharmacy bill sample")
+    seen = {}
+    rounds = {"n": 0}
+
+    def counting_ask(messages, models=None, allow_tools=True):
+        rounds["n"] += 1
+        seen.setdefault("first", messages[1]["content"])
+        if rounds["n"] == 1:
+            return {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "1", "type": "function",
+                 "function": {"name": "merge_pdfs",
+                              "arguments": json.dumps(
+                                  {"files": ["insurance-policy.pdf"],
+                                   "output": "insurance-merged.pdf"})}}]}, "m:free", 1
+        return {"role": "assistant",
+                "content": "Merged insurance-merged.pdf"}, "m:free", 1
+
+    old_url, old_ask = planner.CONNECTOR_BASE_URL, planner._ask_model
+    planner.CONNECTOR_BASE_URL = "http://connector.test"
+    planner._ask_model = counting_ask
+    try:
+        out = planner.run_agent(
+            ws, "whichever is related to insurance, give me those "
+                "files alone in a merged manner")
+        assert "PDF inspection" in seen["first"], seen["first"]
+        assert "insurance-policy.pdf" in seen["first"]
+        assert rounds["n"] == 2, rounds
+        assert any(o["path"] == "insurance-merged.pdf"
+                   for o in out["outputs"]), out
+        assert planner._preinspect(ws, "make a gallery") == ""
+    finally:
+        planner.CONNECTOR_BASE_URL, planner._ask_model = old_url, old_ask
+
+
+def test_gemini_provider_ready():
+    import agent.planner as planner
+    payload = planner._payload("gemini-3.5-flash-lite", [], True,
+                               provider="gemini")
+    assert payload["reasoning_effort"] == "low"
+    assert "reasoning" not in payload
+    old_g, old_o = (planner.GEMINI_CONNECTOR_BASE_URL,
+                    planner.CONNECTOR_BASE_URL)
+    planner.GEMINI_CONNECTOR_BASE_URL = "http://sprite.internal/gemini/v1beta/openai"
+    planner.CONNECTOR_BASE_URL = "http://sprite.internal/openrouter/v1"
+    try:
+        targets = planner._targets()
+        assert targets[0][0] == "gemini"
+        assert targets[0][2] == "gemini-3.5-flash-lite"
+        assert targets[-1][0] == "openrouter"
+        planner.GEMINI_CONNECTOR_BASE_URL = ""
+        assert planner._targets()[0][0] == "openrouter"
+    finally:
+        planner.GEMINI_CONNECTOR_BASE_URL = old_g
+        planner.CONNECTOR_BASE_URL = old_o
+
+
 if __name__ == "__main__":
     test_flow()
     test_shell_tool_and_outputs()
@@ -236,4 +353,8 @@ if __name__ == "__main__":
     test_http_end_to_end_mock()
     test_inspect_and_merge_subset()
     test_step_budget_and_cancel()
+    test_model_order_and_reasoning_payload()
+    test_truncation_retry()
+    test_preinspection_in_first_message()
+    test_gemini_provider_ready()
     print("all tests passed")

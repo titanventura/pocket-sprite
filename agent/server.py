@@ -9,7 +9,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from agent.planner import AGENT_VERSION, CONNECTOR_BASE_URL, MODEL, run_agent
+from agent.planner import AGENT_VERSION, MODEL, PROVIDERS, TARGETS, run_agent
 from agent.tools import list_files
 
 WORKSPACE = os.environ.get("WORKSPACE", os.path.expanduser("~/workspace"))
@@ -31,7 +31,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             self._send(200, {"ok": True, "version": AGENT_VERSION,
                              "model": MODEL,
-                             "connector_configured": bool(CONNECTOR_BASE_URL)})
+                             "providers": PROVIDERS,
+                             "connector_configured": bool(TARGETS)})
         elif path == "/files":
             self._send(200, {"files": list_files(WORKSPACE)})
         else:

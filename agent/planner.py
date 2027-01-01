@@ -18,23 +18,26 @@ import time
 import urllib.error
 import urllib.request
 
-from agent.tools import TOOLS, cap, changed_files, list_files, snapshot
+from agent.tools import TOOLS, cap, changed_files, inspect_pdfs, list_files, snapshot
 
-AGENT_VERSION = "4"
+AGENT_VERSION = "5"
 MAX_STEPS = 8  # tool rounds per request, to conserve free model quota
 RUN_TIMEOUT = 180  # seconds for one whole request
-MAX_TOKENS = 800
+MAX_TOKENS = 2000
+RETRY_MAX_TOKENS = 4000
+REASONING = {"effort": "low", "exclude": True}
 CONNECTOR_BASE_URL = os.environ.get("CONNECTOR_BASE_URL", "")
+GEMINI_CONNECTOR_BASE_URL = os.environ.get("GEMINI_CONNECTOR_BASE_URL", "")
 
 # Verified against the OpenRouter model list on 1 Jan 2027: all free,
-# all support tool calling. Order is preference; fallbacks on 429/404.
-# Fast instruct model first; reasoning-heavy models only as fallback,
-# because their long reasoning burns free quota and time.
+# all support tool calling. Order from live logs that evening: GLM
+# tool calls are reliable and fast, Nemotron fallback works, Gemma is
+# frequently rate limited upstream so it goes last.
 DEFAULT_MODELS = [
-    "google/gemma-4-31b-it:free",
     "z-ai/glm-5.3:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
     "prime-intellect/intellect-4:free",
+    "google/gemma-4-31b-it:free",
 ]
 
 
@@ -60,7 +63,33 @@ def _parse_models():
 
 
 MODELS = _parse_models()
-MODEL = MODELS[0]
+
+# Provider chain, primary first. Gemini becomes primary simply by
+# setting GEMINI_CONNECTOR_BASE_URL to its Sprites connector gateway
+# (OpenAI-compatible path); OpenRouter free stays as fallback. Until
+# that connector exists, OpenRouter free is the only provider.
+GEMINI_MODELS = [
+    m.strip() for m in os.environ.get(
+        "GEMINI_MODELS",
+        "gemini-3.5-flash-lite,gemini-3.6-flash").replace(";", ",").split(",")
+    if m.strip()
+]
+
+
+def _targets():
+    targets = []
+    if GEMINI_CONNECTOR_BASE_URL:
+        targets += [("gemini", GEMINI_CONNECTOR_BASE_URL, m)
+                    for m in GEMINI_MODELS]
+    if CONNECTOR_BASE_URL:
+        targets += [("openrouter", CONNECTOR_BASE_URL, m) for m in MODELS]
+    return targets
+
+
+TARGETS = _targets()
+PROVIDERS = [name for name, _url, _m in
+             dict.fromkeys((t[0], t[1], "") for t in TARGETS)]
+MODEL = TARGETS[0][2] if TARGETS else MODELS[0]
 
 SYSTEM = """You are Pocket Sprite, a friendly agent on the user's
 personal computer. You have at most 8 tool rounds per request, so be
@@ -72,7 +101,9 @@ Rules:
   sudo (they cannot work here) and do not install packages for common
   PDF or image tasks. pip install --user only if truly needed.
 - For PDF questions use inspect_pdfs first, then merge_pdfs with an
-  explicit file list. Never try OCR, tesseract or poppler.
+  explicit file list. If a PDF inspection summary is already in the
+  first message, select the matching files from it and call
+  merge_pdfs directly in round 1. Never try OCR, tesseract or poppler.
 - If which files match is ambiguous, or PDFs are scanned with no
   text, state your best guess and ask the user to confirm. Do not
   merge, delete or overwrite anything destructive on a guess.
@@ -133,56 +164,139 @@ TOOL_SCHEMAS = [
 ]
 
 
+def _payload(model, messages, allow_tools, max_tokens=MAX_TOKENS,
+             reasoning=True, provider="openrouter"):
+    payload = {
+        "model": model,
+        "messages": messages,
+        "tools": TOOL_SCHEMAS if allow_tools else [],
+        "max_tokens": max_tokens,
+    }
+    if reasoning:
+        # Reasoning tokens count against max_tokens. Cap effort so a
+        # reasoning model cannot spend the whole budget thinking and
+        # return no tool call or content.
+        if provider == "gemini":
+            payload["reasoning_effort"] = "low"
+        else:
+            payload["reasoning"] = dict(REASONING)
+    return payload
+
+
+def _is_empty(message):
+    if message.get("tool_calls"):
+        return False
+    content = message.get("content")
+    return not (isinstance(content, str) and content.strip())
+
+
 def _ask_model(messages, models=None, allow_tools=True):
     """Ask the model, trying each free model in turn.
 
     Returns (message, model_used, attempts). Raises if every free
-    model fails, for example all of them rate limited.
+    model fails, for example all of them rate limited. A response
+    truncated by reasoning (finish_reason length, no tool call, no
+    content) is retried once with more room, then the next model.
     """
     errors = []
     attempts = 0
-    for model in models or MODELS:
-        attempts += 1
-        req = urllib.request.Request(
-            f"{CONNECTOR_BASE_URL}/chat/completions",
-            data=json.dumps({
-                "model": model,
-                "messages": messages,
-                "tools": TOOL_SCHEMAS if allow_tools else [],
-                "max_tokens": MAX_TOKENS,
-            }).encode(),
-            headers={"Content-Type": "application/json"},  # no key: connector adds it
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read())
-        except urllib.error.HTTPError as exc:
-            # 429 rate limit, 404 unknown model, 5xx provider trouble,
-            # and any other HTTP error: try the next free model.
-            detail = exc.read().decode(errors="replace")[:300] if exc.fp else ""
-            errors.append(f"{model}: HTTP {exc.code} {detail}".strip())
-            continue
-        except Exception as exc:  # network error, timeout, bad JSON
-            errors.append(f"{model}: {exc}")
-            continue
-        if isinstance(data, dict) and data.get("error"):
-            err = data["error"]
-            detail = err.get("message", err) if isinstance(err, dict) else err
-            errors.append(f"{model}: {detail}")
-            continue
-        try:
-            message = data["choices"][0]["message"]
-        except (KeyError, IndexError, TypeError):
-            errors.append(f"{model}: unexpected response {str(data)[:200]}")
-            continue
-        if isinstance(message, dict):
+    if models:
+        # Plain model names mean the OpenRouter connector (tests, and
+        # the sticky list in run_agent passes full targets instead).
+        targets = [t if isinstance(t, tuple)
+                   else ("openrouter", CONNECTOR_BASE_URL, t)
+                   for t in models]
+    else:
+        targets = _targets()
+    for provider, base_url, model in targets:
+        max_tokens = MAX_TOKENS
+        reasoning = True
+        retried_truncation = False
+        while True:
+            attempts += 1
+            req = urllib.request.Request(
+                f"{base_url.rstrip('/')}/chat/completions",
+                data=json.dumps(_payload(
+                    model, messages, allow_tools, max_tokens, reasoning,
+                    provider
+                )).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.loads(resp.read())
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode(errors="replace")[:300] if exc.fp else ""
+                if exc.code == 400 and reasoning:
+                    reasoning = False  # provider rejects the parameter
+                    continue
+                errors.append(
+                    f"{provider}/{model}: HTTP {exc.code} {detail}".strip())
+                break
+            except Exception as exc:  # network error, timeout, bad JSON
+                errors.append(f"{model}: {exc}")
+                break
+            if isinstance(data, dict) and data.get("error"):
+                err = data["error"]
+                detail = err.get("message", err) if isinstance(err, dict) else err
+                errors.append(f"{model}: {detail}")
+                break
+            try:
+                choice = data["choices"][0]
+                message = choice["message"]
+            except (KeyError, IndexError, TypeError):
+                errors.append(f"{model}: unexpected response {str(data)[:200]}")
+                break
+            if not isinstance(message, dict):
+                errors.append(f"{model}: unexpected message {str(message)[:200]}")
+                break
+            if _is_empty(message):
+                # Truncated reasoning or an empty reply: never surface
+                # this as the final answer. Retry once with more room.
+                if not retried_truncation:
+                    retried_truncation = True
+                    max_tokens = RETRY_MAX_TOKENS
+                    continue
+                errors.append(
+                    f"{model}: empty reply "
+                    f"(finish_reason={choice.get('finish_reason')})")
+                break
             return message, model, attempts
-        errors.append(f"{model}: unexpected message {str(message)[:200]}")
     raise RuntimeError(
         "All free models failed, most likely a free model rate limit. "
         "Wait a bit and try again. Tried: " + "; ".join(errors)
     )
+
+
+
+_PDF_WORDS = ("pdf", "merge", "related", "doc", "file", "insurance",
+              "pharmacy", "bill", "combine", "together")
+
+
+def _preinspect(workspace, prompt):
+    """Deterministic PDF inspection before the first model call.
+
+    For document requests this saves a whole model round: the model
+    sees the capped summary up front and can select files and call
+    merge_pdfs in round 1. Returns "" when not applicable.
+    """
+    text = prompt.lower()
+    if not any(word in text for word in _PDF_WORDS):
+        return ""
+    has_pdf = False
+    for root, dirs, files in os.walk(workspace):
+        dirs[:] = [d for d in dirs if not d.startswith(".")
+                   and d != "__MACOSX"]
+        if any(f.lower().endswith(".pdf") for f in files):
+            has_pdf = True
+            break
+    if not has_pdf:
+        return ""
+    try:
+        return cap(inspect_pdfs(workspace), 6000)
+    except Exception:
+        return ""
 
 
 def _keyword_plan(prompt):
@@ -262,18 +376,31 @@ def run_agent(workspace, prompt, cancel_event=None):
         steps.append({"tool": name, "args": args, "result": cap(result, 1500)})
         return result
 
-    if not CONNECTOR_BASE_URL:
+    targets = _targets()
+    if not targets:
         for name, args in _keyword_plan(prompt):
             run_tool(name, args)
         return finish(steps[-1]["result"], "offline")
 
+    first = f"Files:\n{list_files(workspace)}"
+    summary = _preinspect(workspace, prompt)
+    if summary:
+        steps.append({"tool": "inspect_pdfs (automatic)", "args": {},
+                      "result": cap(summary, 1500)})
+        first += (
+            "\n\nPDF inspection (already done for you, do not call "
+            "inspect_pdfs again):\n" + summary +
+            "\n\nSelect the files that match the request from this "
+            "summary and act in round 1, for example call merge_pdfs "
+            "with the explicit matching file list. Ask to confirm "
+            "only if the match is genuinely ambiguous or scanned."
+        )
     messages = [
         {"role": "system", "content": SYSTEM},
-        {"role": "user",
-         "content": f"Files:\n{list_files(workspace)}\n\nRequest: {prompt}"},
+        {"role": "user", "content": f"{first}\n\nRequest: {prompt}"},
     ]
     model_used = MODEL
-    models = list(MODELS)
+    models = list(targets)
     nudged = False
     for round_no in range(1, MAX_STEPS + 1):
         stop = stopped()
@@ -288,11 +415,13 @@ def run_agent(workspace, prompt, cancel_event=None):
             messages, models, allow_tools=not last)
         model_calls += attempts
         # Stick with the model that worked, to spare free quota.
-        models = [model_used] + [m for m in models if m != model_used]
+        models = ([t for t in models if t[2] == model_used]
+                  + [t for t in models if t[2] != model_used])
         messages.append(message)
         calls = message.get("tool_calls") or []
         if not calls:
-            if not steps and not nudged:  # must touch the files before answering
+            real_steps = [x for x in steps if not x["tool"].endswith("(automatic)")]
+            if not real_steps and not nudged:  # must touch files first
                 nudged = True
                 messages.append({"role": "user", "content":
                     "Run the right tool first, then answer from its result."})
