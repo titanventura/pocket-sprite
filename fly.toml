@@ -10,7 +10,7 @@ primary_region = "sin"
   CONNECTOR_GATEWAY_URL = "http://sprite.internal/v1/gateway/openrouter/I2_cLzwuzadLMSbpIzNKcA/v1"
   MODEL = "openai/gpt-4.1-mini"
   MAX_SPRITES = "50"
-  MAX_UPLOAD_MB = "10"
+  MAX_UPLOAD_MB = "2"
   MAX_RUNS_PER_DAY = "20"
 
 [[mounts]]

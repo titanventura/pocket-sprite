@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import re
+import http.client
 import urllib.parse
 import urllib.request
 
@@ -39,8 +40,11 @@ class SpritesClient:
             },
             method="POST" if payload is not None else "GET",
         )
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return resp.read()
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return resp.read()
+        except http.client.IncompleteRead as exc:
+            return exc.partial  # exec stream echoes the command, then closes
 
     def exec(self, sprite_name, script):
         """Run a bash script on the Sprite, return its stdout text."""
@@ -64,6 +68,8 @@ class SpritesClient:
             self._api("/v1/sprites", {"name": name})
         except Exception:
             pass  # may already exist for this user
+        if '"ok"' in self.exec(name, "curl -s -m 5 localhost:8080/health"):
+            return name  # agent already set up
         gateway = os.environ.get("CONNECTOR_GATEWAY_URL", "")
         setup = f"""
 set -e
@@ -101,12 +107,16 @@ curl -s localhost:8080/health
                 fh.write(zip_bytes)
             return unzip(self.workspace(sprite_name), "upload.zip")
         encoded = base64.b64encode(zip_bytes).decode()
-        script = f"""
-mkdir -p ~/workspace
-echo {encoded} | base64 -d > ~/workspace/upload.zip
-cd ~/workspace && python3 -c "import zipfile; z=zipfile.ZipFile('upload.zip'); z.extractall('.'); print('Unzipped', len(z.namelist()), 'files.')"
-"""
-        out = self.exec(sprite_name, script)
+        self.exec(sprite_name,
+                  "mkdir -p ~/workspace && rm -f ~/workspace/upload.b64")
+        for i in range(0, len(encoded), 20000):
+            chunk = encoded[i:i + 20000]
+            self.exec(sprite_name,
+                      f"printf %s '{chunk}' >> ~/workspace/upload.b64")
+        out = self.exec(sprite_name, """
+cd ~/workspace && base64 -d upload.b64 > upload.zip && rm upload.b64
+python3 -c "import zipfile; z=zipfile.ZipFile('upload.zip'); z.extractall('.'); print('Unzipped', len(z.namelist()), 'files.')"
+""")
         match = re.search(r"Unzipped \d+ files\.", out)
         return match.group(0) if match else "Uploaded."
 
