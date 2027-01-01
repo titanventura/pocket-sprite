@@ -267,6 +267,9 @@ class SpritesClient:
         )
         models = os.environ.get("MODELS", DEFAULT_MODELS)
         model = os.environ.get("MODEL") or models.split(",")[0].strip()
+        # sprite-env splits --env values on commas, so pass the model
+        # list semicolon separated; the agent accepts either.
+        models_env = models.replace(",", ";")
         setup = f"""
 set -e
 cd ~
@@ -280,9 +283,9 @@ python3 -c "import PIL, pypdf" 2>/dev/null \
 mkdir -p ~/workspace
 sprite-env services delete agent >/dev/null 2>&1 || true
 sprite-env services create agent --http-port 8080 --restart always \
-  --env CONNECTOR_BASE_URL={shlex.quote(gateway)} \
-  --env MODEL={shlex.quote(model)} \
-  --env MODELS={shlex.quote(models)} \
+  --env {shlex.quote('CONNECTOR_BASE_URL=' + gateway)} \
+  --env {shlex.quote('MODEL=' + model)} \
+  --env {shlex.quote('MODELS=' + models_env)} \
   -- /bin/sh -lc "cd ~/pocket-sprite && python3 -m agent.server" >/dev/null
 for i in 1 2 3 4 5 6 7 8 9 10; do
   out=$(curl -s -m 2 localhost:8080/health || true)

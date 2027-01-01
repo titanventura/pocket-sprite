@@ -39,7 +39,9 @@ def _parse_models():
     Non-free models are dropped so a stray env value can never spend
     credits the user does not have.
     """
-    listed = [m.strip() for m in os.environ.get("MODELS", "").split(",") if m.strip()]
+    # Semicolon separated in the Sprite service env, because sprite-env
+    # treats commas as separators between env assignments. Commas also work.
+    listed = [m.strip() for m in os.environ.get("MODELS", "").replace(";", ",").split(",") if m.strip()]
     if listed:
         candidates = listed
     else:
