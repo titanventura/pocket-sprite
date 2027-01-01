@@ -4,9 +4,12 @@ Accounts, cookie sessions, file upload and download, rate limits,
 Sprite creation, and routing requests to the agent on each user's
 Sprite. The thinking happens there, not here.
 """
+import hmac
 import json
 import mimetypes
 import os
+import threading
+import time
 import urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +23,12 @@ db = DB(config.db_path, session_days=config.session_days)
 sprites = SpritesClient(config)
 
 MAX_JSON_BYTES = 1024 * 1024
+
+# Failed invite-code attempts per client address, to slow guessing.
+_invite_failures = {}
+_invite_lock = threading.Lock()
+INVITE_MAX_FAILURES = 10
+INVITE_WINDOW_SECONDS = 3600
 
 
 def _public_user(user):
@@ -183,8 +192,41 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- accounts ----------------------------------------------------------
 
+    def _client_address(self):
+        forwarded = self.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        return self.client_address[0]
+
+    def _check_invite(self, supplied):
+        """Registration, including claiming a legacy account, needs the
+        invite code from the INVITE_CODE secret. Login never does.
+        Returns an error message, or None when registration may proceed."""
+        expected = os.environ.get("INVITE_CODE", "")
+        if not expected:
+            # Local mock mode may run without a code; a real deployment
+            # without the secret fails closed instead of opening up.
+            return None if sprites.mock else "Registration is closed right now."
+        address = self._client_address()
+        now = time.time()
+        with _invite_lock:
+            recent = [t for t in _invite_failures.get(address, [])
+                      if now - t < INVITE_WINDOW_SECONDS]
+            _invite_failures[address] = recent
+            if len(recent) >= INVITE_MAX_FAILURES:
+                return "Too many wrong invite codes. Try again later."
+        if hmac.compare_digest(str(supplied or ""), expected):
+            return None
+        with _invite_lock:
+            _invite_failures.setdefault(address, []).append(now)
+        return "That invite code is not right."
+
     def register(self):
         data = self._body_json()
+        problem = self._check_invite(data.get("invite_code"))
+        if problem:
+            code = 429 if problem.startswith("Too many") else 403
+            return self._error(code, problem)
         token, user = db.register(data.get("username"), data.get("password"))
         self._auth_reply(token, user)
 

@@ -138,6 +138,7 @@ PAGE = """<!DOCTYPE html>
   .btn-danger { color: var(--error-ink); }
   .btn-danger:hover:not(:disabled) { border-color: var(--error-border); }
 
+  .field-hint { font-weight: 400; color: #6b6257; }
   label.field-label {
     display: block;
     font-size: 13px;
@@ -459,6 +460,12 @@ PAGE = """<!DOCTYPE html>
           <label class="field-label" for="password">Password</label>
           <input type="password" id="password"
                  autocomplete="current-password" required>
+        </div>
+        <div class="field">
+          <label class="field-label" for="inviteCode">Invite code
+            <span class="field-hint">(only for creating an account)</span></label>
+          <input type="text" id="inviteCode" autocomplete="off"
+                 autocapitalize="none" spellcheck="false">
         </div>
         <div class="auth-actions">
           <button type="submit" class="btn btn-primary" id="signInBtn">Sign in</button>
@@ -837,7 +844,11 @@ PAGE = """<!DOCTYPE html>
     authBusy = true;
     updateButtons();
     showError(authError, "");
-    api(path, { method: "POST", body: { username: username, password: password } })
+    var body = { username: username, password: password };
+    if (path === "/api/register") {
+      body.invite_code = el("inviteCode").value.trim();
+    }
+    api(path, { method: "POST", body: body })
       .then(function (data) {
         el("password").value = "";
         showApp(data.user || data);

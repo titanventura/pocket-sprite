@@ -92,6 +92,7 @@ def test_http_end_to_end_mock():
     os.environ["DB_PATH"] = os.path.join(tmp, "pocket.db")
     os.environ["MOCK_DIR"] = os.path.join(tmp, "mock")
     os.environ.pop("SPRITES_TOKEN", None)
+    os.environ["INVITE_CODE"] = "test-invite"
     for mod in list(sys.modules):
         if mod.startswith("app."):
             del sys.modules[mod]
@@ -118,7 +119,14 @@ def test_http_end_to_end_mock():
             return json.loads(payload) if ctype == "application/json" else payload
 
     try:
-        out = call("/api/register", {"username": "tester", "password": "secret1"})
+        try:
+            call("/api/register", {"username": "tester", "password": "secret1",
+                                   "invite_code": "wrong"})
+            raise AssertionError("wrong invite code accepted")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+        out = call("/api/register", {"username": "tester", "password": "secret1",
+                                     "invite_code": "test-invite"})
         assert out["user"]["username"] == "tester"
         assert call("/api/me")["user"]["username"] == "tester"  # cookie persists
         call("/api/files/upload?name=notes.txt", raw=b"hello pocket")
