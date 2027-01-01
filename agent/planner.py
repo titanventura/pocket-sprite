@@ -103,6 +103,9 @@ def run_agent(workspace, prompt):
                 "Reply with one JSON object: {\"tool\": name, \"args\": {...}} "
                 "or {\"done\": \"...\"}"})
             continue
-        result = run_tool(tool, action.get("args", {}))
+        args = action.get("args") or action.get("parameters") or {}
+        if isinstance(args, dict) and "parameters" in args:
+            args = args["parameters"]
+        result = run_tool(tool, args)
         messages.append({"role": "user", "content": f"Tool result:\n{result}"})
     return {"steps": steps, "summary": "Stopped after the step limit."}
