@@ -94,6 +94,11 @@ def run_agent(workspace, prompt):
             action = json.loads(reply[start:end])
         except (ValueError, json.JSONDecodeError):
             return {"steps": steps, "summary": reply[:500]}
+        if ("done" in action or "summary" in action) and not steps:
+            messages.append({"role": "user", "content":
+                "You have not run any tool yet. Run the right tool first, "
+                "then answer from its result."})
+            continue
         if "done" in action or "summary" in action:
             return {"steps": steps,
                     "summary": action.get("done") or action["summary"]}
