@@ -93,3 +93,20 @@ a laptop.
   No model key is set on the Sprite; the connector adds it.
 - Limits are environment variables: `MAX_SPRITES`,
   `MAX_UPLOAD_MB`, `MAX_RUNS_PER_DAY`.
+
+## Production deployment
+
+Every push to main runs `python tests/test_core.py` on Python 3.12.
+After tests pass, GitHub Actions deploys the current main commit to
+`pocket-sprite` and checks the homepage. Deployments run one at a time.
+To retry, select **Test and deploy to Fly** under Actions and run it on main.
+A superseded commit fails the main check before deployment.
+
+The GitHub production environment permits only main. Rotate its app-scoped
+Fly token before the one-year expiry using an authenticated local shell.
+
+```bash
+token=$(flyctl tokens create deploy -a pocket-sprite -x 8760h -n "GitHub Actions production") &&
+  printf '%s' "$token" | gh secret set FLY_API_TOKEN --env production
+unset token
+```
