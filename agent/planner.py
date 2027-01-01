@@ -64,14 +64,14 @@ def _parse_models():
 
 MODELS = _parse_models()
 
-# Provider chain, primary first. Gemini becomes primary simply by
-# setting GEMINI_CONNECTOR_BASE_URL to its Sprites connector gateway
-# (OpenAI-compatible path); OpenRouter free stays as fallback. Until
-# that connector exists, OpenRouter free is the only provider.
+# Provider chain, primary first. Gemini is primary when
+# GEMINI_CONNECTOR_BASE_URL points at its Sprites connector gateway
+# root; the connector serves native generateContent only, so the
+# planner speaks that format for Gemini. OpenRouter free is fallback.
 GEMINI_MODELS = [
     m.strip() for m in os.environ.get(
         "GEMINI_MODELS",
-        "gemini-3.5-flash-lite,gemini-3.6-flash").replace(";", ",").split(",")
+        "gemini-3.5-flash-lite,gemini-3.1-flash-lite").replace(";", ",").split(",")
     if m.strip()
 ]
 
@@ -190,6 +190,86 @@ def _is_empty(message):
     return not (isinstance(content, str) and content.strip())
 
 
+
+def _gemini_payload(messages, allow_tools, max_tokens=MAX_TOKENS,
+                    reasoning=True):
+    """Convert chat messages to Gemini generateContent format."""
+    system = []
+    contents = []
+    call_names = {}
+    for msg in messages:
+        role = msg.get("role")
+        content = msg.get("content")
+        if role == "system":
+            if content:
+                system.append({"text": str(content)})
+        elif role == "user":
+            contents.append({"role": "user",
+                             "parts": [{"text": str(content or "")}]})
+        elif role == "assistant":
+            parts = []
+            if isinstance(content, str) and content.strip():
+                parts.append({"text": content})
+            for call in msg.get("tool_calls") or []:
+                fn = call.get("function") or {}
+                args = _parse_args(call) or {}
+                if call.get("id"):
+                    call_names[call["id"]] = fn.get("name") or ""
+                parts.append({"functionCall": {
+                    "name": fn.get("name") or "", "args": args}})
+            if parts:
+                contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            name = msg.get("name") or call_names.get(
+                msg.get("tool_call_id"), "tool")
+            contents.append({"role": "user", "parts": [{
+                "functionResponse": {
+                    "name": name,
+                    "response": {"result": str(content or "")}}}]})
+    payload = {"contents": contents,
+               "generationConfig": {"maxOutputTokens": max_tokens}}
+    if reasoning:
+        payload["generationConfig"]["thinkingConfig"] = {
+            "thinkingLevel": "low"}
+    if system:
+        payload["systemInstruction"] = {"parts": system}
+    if allow_tools:
+        declarations = []
+        for tool in TOOL_SCHEMAS:
+            fn = tool["function"]
+            declarations.append({
+                "name": fn["name"],
+                "description": fn["description"],
+                "parameters": fn["parameters"],
+            })
+        payload["tools"] = [{"functionDeclarations": declarations}]
+    return payload
+
+
+def _parse_gemini(data):
+    """Gemini response to (chat message, finish_reason)."""
+    candidate = data["candidates"][0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text = "".join(part.get("text", "") for part in parts)
+    calls = []
+    for index, part in enumerate(parts):
+        call = part.get("functionCall")
+        if call:
+            calls.append({
+                "id": f"gemini_{index}",
+                "type": "function",
+                "function": {
+                    "name": call.get("name") or "",
+                    "arguments": json.dumps(call.get("args") or {}),
+                },
+            })
+    message = {"role": "assistant", "content": text or None}
+    if calls:
+        message["tool_calls"] = calls
+    finish = candidate.get("finishReason") or ""
+    return message, ("length" if finish == "MAX_TOKENS" else finish.lower())
+
+
 def _ask_model(messages, models=None, allow_tools=True):
     """Ask the model, trying each free model in turn.
 
@@ -214,12 +294,18 @@ def _ask_model(messages, models=None, allow_tools=True):
         retried_truncation = False
         while True:
             attempts += 1
+            if provider == "gemini":
+                url = (f"{base_url.rstrip('/')}/v1beta/models/"
+                       f"{model}:generateContent")
+                body = _gemini_payload(messages, allow_tools,
+                                       max_tokens, reasoning)
+            else:
+                url = f"{base_url.rstrip('/')}/chat/completions"
+                body = _payload(model, messages, allow_tools,
+                                max_tokens, reasoning, provider)
             req = urllib.request.Request(
-                f"{base_url.rstrip('/')}/chat/completions",
-                data=json.dumps(_payload(
-                    model, messages, allow_tools, max_tokens, reasoning,
-                    provider
-                )).encode(),
+                url,
+                data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
@@ -243,8 +329,12 @@ def _ask_model(messages, models=None, allow_tools=True):
                 errors.append(f"{model}: {detail}")
                 break
             try:
-                choice = data["choices"][0]
-                message = choice["message"]
+                if provider == "gemini":
+                    message, finish_reason = _parse_gemini(data)
+                else:
+                    choice = data["choices"][0]
+                    message = choice["message"]
+                    finish_reason = choice.get("finish_reason")
             except (KeyError, IndexError, TypeError):
                 errors.append(f"{model}: unexpected response {str(data)[:200]}")
                 break
@@ -260,7 +350,7 @@ def _ask_model(messages, models=None, allow_tools=True):
                     continue
                 errors.append(
                     f"{model}: empty reply "
-                    f"(finish_reason={choice.get('finish_reason')})")
+                    f"(finish_reason={finish_reason})")
                 break
             return message, model, attempts
     raise RuntimeError(
@@ -445,6 +535,7 @@ def run_agent(workspace, prompt, cancel_event=None):
                 result = run_tool(name, args)
             messages.append({
                 "role": "tool",
+                "name": name,
                 "tool_call_id": call.get("id") or f"call_{index}",
                 "content": result,
             })

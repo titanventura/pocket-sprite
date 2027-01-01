@@ -325,13 +325,31 @@ def test_preinspection_in_first_message():
 
 def test_gemini_provider_ready():
     import agent.planner as planner
-    payload = planner._payload("gemini-3.5-flash-lite", [], True,
-                               provider="gemini")
-    assert payload["reasoning_effort"] == "low"
-    assert "reasoning" not in payload
+    payload = planner._gemini_payload(
+        [{"role": "system", "content": "be brief"},
+         {"role": "user", "content": "merge insurance pdfs"},
+         {"role": "assistant", "content": None, "tool_calls": [
+             {"id": "gemini_0", "type": "function",
+              "function": {"name": "merge_pdfs",
+                           "arguments": '{"files": ["a.pdf"]}'}}]},
+         {"role": "tool", "name": "merge_pdfs",
+          "tool_call_id": "gemini_0", "content": "Merged 1 PDFs"}],
+        True)
+    assert payload["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "low"}
+    assert payload["systemInstruction"]["parts"][0]["text"] == "be brief"
+    assert payload["contents"][1]["parts"][0]["functionCall"]["name"] == "merge_pdfs"
+    assert payload["contents"][2]["parts"][0]["functionResponse"]["name"] == "merge_pdfs"
+    assert payload["tools"][0]["functionDeclarations"]
+    message, finish = planner._parse_gemini({"candidates": [{
+        "finishReason": "STOP",
+        "content": {"parts": [{"functionCall": {
+            "name": "list_files", "args": {}}}]}}]})
+    assert message["tool_calls"][0]["function"]["name"] == "list_files"
+    assert finish == "stop"
     old_g, old_o = (planner.GEMINI_CONNECTOR_BASE_URL,
                     planner.CONNECTOR_BASE_URL)
-    planner.GEMINI_CONNECTOR_BASE_URL = "http://sprite.internal/gemini/v1beta/openai"
+    planner.GEMINI_CONNECTOR_BASE_URL = "http://sprite.internal/v1/gateway/gemini/TEST"
     planner.CONNECTOR_BASE_URL = "http://sprite.internal/openrouter/v1"
     try:
         targets = planner._targets()

@@ -283,7 +283,7 @@ class SpritesClient:
         models_env = models.replace(",", ";")
         gemini_gateway = os.environ.get("GEMINI_CONNECTOR_GATEWAY_URL", "")
         gemini_models = os.environ.get(
-            "GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.6-flash")
+            "GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite")
         gemini_env = ""
         if gemini_gateway:
             gemini_env = (
