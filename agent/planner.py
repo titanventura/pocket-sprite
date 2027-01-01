@@ -168,7 +168,8 @@ def _payload(model, messages, allow_tools, max_tokens=MAX_TOKENS,
              reasoning=True, provider="openrouter"):
     payload = {
         "model": model,
-        "messages": messages,
+        "messages": [{k: v for k, v in m.items()
+                      if not k.startswith("_")} for m in messages],
         "tools": TOOL_SCHEMAS if allow_tools else [],
         "max_tokens": max_tokens,
     }
@@ -207,6 +208,10 @@ def _gemini_payload(messages, allow_tools, max_tokens=MAX_TOKENS,
             contents.append({"role": "user",
                              "parts": [{"text": str(content or "")}]})
         elif role == "assistant":
+            if msg.get("_gemini_parts"):
+                contents.append({"role": "model",
+                                 "parts": msg["_gemini_parts"]})
+                continue
             parts = []
             if isinstance(content, str) and content.strip():
                 parts.append({"text": content})
@@ -266,6 +271,9 @@ def _parse_gemini(data):
     message = {"role": "assistant", "content": text or None}
     if calls:
         message["tool_calls"] = calls
+        # Gemini 3 requires the thought_signature inside functionCall
+        # parts to be sent back verbatim on the next round.
+        message["_gemini_parts"] = parts
     finish = candidate.get("finishReason") or ""
     return message, ("length" if finish == "MAX_TOKENS" else finish.lower())
 

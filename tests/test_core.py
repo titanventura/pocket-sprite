@@ -344,9 +344,17 @@ def test_gemini_provider_ready():
     message, finish = planner._parse_gemini({"candidates": [{
         "finishReason": "STOP",
         "content": {"parts": [{"functionCall": {
-            "name": "list_files", "args": {}}}]}}]})
+            "name": "list_files", "args": {}},
+            "thoughtSignature": "sig123"}]}}]})
     assert message["tool_calls"][0]["function"]["name"] == "list_files"
     assert finish == "stop"
+    # thought_signature must round-trip verbatim for Gemini 3
+    payload = planner._gemini_payload([message], True)
+    part = payload["contents"][0]["parts"][0]
+    assert part["thoughtSignature"] == "sig123"
+    # and private keys never leak to OpenRouter
+    payload = planner._payload("m:free", [message], True)
+    assert "_gemini_parts" not in payload["messages"][0]
     old_g, old_o = (planner.GEMINI_CONNECTOR_BASE_URL,
                     planner.CONNECTOR_BASE_URL)
     planner.GEMINI_CONNECTOR_BASE_URL = "http://sprite.internal/v1/gateway/gemini/TEST"
