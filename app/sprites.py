@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-AGENT_VERSION = 3
+AGENT_VERSION = "3"
 DEFAULT_MODELS = (
     "z-ai/glm-5.3:free,"
     "prime-intellect/intellect-4:free,"
