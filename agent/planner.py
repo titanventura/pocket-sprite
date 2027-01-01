@@ -71,7 +71,7 @@ def run_agent(workspace, prompt):
             result = fn(workspace, args)
         except Exception as exc:
             result = f"Error: {exc}. Check argument names and retry."
-        steps.append({"tool": name, "result": result})
+        steps.append({"tool": name, "args": args, "result": result})
         return result
 
     if not CONNECTOR_BASE_URL:
