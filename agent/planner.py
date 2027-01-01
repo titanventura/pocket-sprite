@@ -23,8 +23,16 @@ personal computer. You help with their files using tools.
 Reply with ONE JSON object per turn, nothing else:
 {"tool": "<name>", "args": {...}} to run a tool, or
 {"done": "<short friendly summary>"} when finished.
-Tools:
-""" + "\n".join(f"- {name}: {desc}" for name, (_fn, desc) in TOOLS.items())
+Tools (use exactly these argument names):
+- list_files {} : list all files
+- unzip {"zip_name": "upload.zip"}
+- make_zip {}
+- merge_pdfs {}
+- resize_images {"width": 800}
+- make_gallery {}
+- read_text {"name": "note.txt"}
+- run_python {"code": "..."}
+"""
 
 
 def _ask_model(messages):
