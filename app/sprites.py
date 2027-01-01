@@ -15,16 +15,17 @@ import os
 import re
 import secrets
 import shlex
+import threading
 import urllib.parse
 import urllib.request
 import zipfile
 
-AGENT_VERSION = "3"
+AGENT_VERSION = "4"
 DEFAULT_MODELS = (
-    "z-ai/glm-5.3:free,"
-    "prime-intellect/intellect-4:free,"
     "google/gemma-4-31b-it:free,"
-    "nvidia/nemotron-3-ultra-550b-a55b:free"
+    "z-ai/glm-5.3:free,"
+    "nvidia/nemotron-3-ultra-550b-a55b:free,"
+    "prime-intellect/intellect-4:free"
 )
 # Base64 characters per exec call when uploading. The command travels
 # in a URL query string, so this stays well clear of URL limits while
@@ -63,7 +64,11 @@ def _extract_zip(workspace, zip_path):
                 raise ValueError(f"zip entry escapes the workspace: {member}")
             if not member.endswith("/"):
                 count += 1
-        archive.extractall(root)
+        for member in archive.namelist():
+            parts = member.split("/")
+            if "__MACOSX" in parts or any(x.startswith(".") for x in parts):
+                continue
+            archive.extract(member, root)
     return count
 
 
@@ -76,9 +81,10 @@ root = os.path.expanduser("~/workspace")
 os.makedirs(root, exist_ok=True)
 files = []
 for dirpath, dirs, names in os.walk(root):
-    dirs[:] = [d for d in dirs if not d.startswith(".pocket-")]
+    dirs[:] = [d for d in dirs
+               if d != "__MACOSX" and not d.startswith(".")]
     for name in names:
-        if name.startswith(".pocket-"):
+        if name.startswith(".") or name == "upload.zip":
             continue
         full = os.path.join(dirpath, name)
         try:
@@ -148,7 +154,11 @@ if extract and filename.lower().endswith(".zip"):
                 sys.exit(0)
             if not member.endswith("/"):
                 count += 1
-        archive.extractall(root)
+        for member in archive.namelist():
+            parts = member.split("/")
+            if "__MACOSX" in parts or any(x.startswith(".") for x in parts):
+                continue
+            archive.extract(member, root)
     message = "Uploaded " + filename + " and extracted " + str(count) + " files."
 print("RESULT:" + message)
 """
@@ -157,6 +167,7 @@ print("RESULT:" + message)
 class SpritesClient:
     def __init__(self, config):
         self.config = config
+        self._cancel = threading.Event()
 
     @property
     def mock(self):
@@ -278,8 +289,8 @@ if [ -d ~/pocket-sprite/.git ]; then
 else
   git clone -q https://github.com/titanventura/pocket-sprite.git
 fi
-python3 -c "import PIL, pypdf" 2>/dev/null \
-  || pip install -q --user Pillow pypdf
+python3 -c "import PIL, pypdf, fitz" 2>/dev/null \
+  || pip install -q --user Pillow pypdf PyMuPDF
 mkdir -p ~/workspace
 sprite-env services delete agent >/dev/null 2>&1 || true
 sprite-env services create agent --http-port 8080 --restart always \
@@ -386,9 +397,10 @@ curl -s -m 5 localhost:8080/health || true
             root = self.workspace(sprite_name)
             files = []
             for dirpath, dirs, names in os.walk(root):
-                dirs[:] = [d for d in dirs if not d.startswith(".pocket-")]
+                dirs[:] = [d for d in dirs
+                           if d != "__MACOSX" and not d.startswith(".")]
                 for name in names:
-                    if name.startswith(".pocket-"):
+                    if name.startswith(".") or name == "upload.zip":
                         continue
                     full = os.path.join(dirpath, name)
                     stat = os.stat(full)
@@ -449,14 +461,16 @@ curl -s -m 5 localhost:8080/health || true
         if self.mock:
             from agent.planner import run_agent
 
-            result = run_agent(self.workspace(sprite_name), prompt)
+            self._cancel.clear()
+            result = run_agent(self.workspace(sprite_name), prompt,
+                               cancel_event=self._cancel)
         else:
             payload = base64.b64encode(
                 json.dumps({"prompt": prompt}).encode()
             ).decode()
             script = (
                 f"echo {payload} | base64 -d | "
-                "curl -s -m 300 -X POST localhost:8080/ask "
+                "curl -s -m 210 -X POST localhost:8080/ask "
                 "-H 'Content-Type: application/json' --data-binary @-"
             )
             out = self.exec(sprite_name, script)
@@ -473,3 +487,13 @@ curl -s -m 5 localhost:8080/health || true
         result.setdefault("outputs", [])
         result.setdefault("model", None)
         return result
+
+
+    def cancel(self, sprite_name):
+        """Best effort cancel of the running agent request."""
+        if self.mock:
+            self._cancel.set()
+            return True
+        self.exec(sprite_name,
+                  "curl -s -m 5 -X POST localhost:8080/cancel")
+        return True

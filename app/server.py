@@ -216,6 +216,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/files/upload": lambda: self.upload(query),
                 "/api/files/delete": lambda: self.delete_file(),
                 "/api/ask": lambda: self.ask(),
+                "/api/ask/cancel": lambda: self.ask_cancel(),
             }
             handler = routes.get(parsed.path)
             if handler:
@@ -452,6 +453,14 @@ class Handler(BaseHTTPRequestHandler):
             db.refund_run(user["id"])
             raise
         self._send_json(200, result)
+
+    def ask_cancel(self):
+        user = self._require_user()
+        if not user:
+            return
+        if user["sprite"]:
+            sprites.cancel(user["sprite"])
+        self._send_json(200, {"ok": True})
 
     def log_message(self, *args):
         pass

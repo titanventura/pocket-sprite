@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.pop("CONNECTOR_BASE_URL", None)  # offline planner in tests
 
 from agent.planner import run_agent
-from agent.tools import list_files, run_shell, unzip
+from agent.tools import inspect_pdfs, list_files, merge_pdfs, run_shell, unzip
 from app.db import DB, AuthError
 
 
@@ -158,10 +158,82 @@ def test_http_end_to_end_mock():
         server.shutdown()
 
 
+
+
+def _make_pdf(path, text):
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    stream = DecodedStreamObject()
+    stream.set_data(f"BT /F1 12 Tf 20 180 Td ({text}) Tj ET".encode())
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    font = DictionaryObject()
+    font.update({NameObject("/Type"): NameObject("/Font"),
+                 NameObject("/Subtype"): NameObject("/Type1"),
+                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject(
+            {NameObject("/F1"): writer._add_object(font)})})
+    with open(path, "wb") as fh:
+        writer.write(fh)
+
+
+def test_inspect_and_merge_subset():
+    ws = tempfile.mkdtemp()
+    _make_pdf(os.path.join(ws, "pharmacy-bill.pdf"), "Pharmacy bill total 500")
+    _make_pdf(os.path.join(ws, "bank.pdf"), "Bank statement")
+    with open(os.path.join(ws, "broken.pdf"), "wb") as fh:
+        fh.write(b"not a pdf")
+    os.makedirs(os.path.join(ws, "__MACOSX"))
+    with open(os.path.join(ws, "__MACOSX", "._bank.pdf"), "wb") as fh:
+        fh.write(b"junk")
+    listing = list_files(ws)
+    assert "__MACOSX" not in listing and "upload.zip" not in listing
+    info = inspect_pdfs(ws)
+    assert "pharmacy-bill.pdf (1 pages)" in info, info
+    assert "broken.pdf: corrupt" in info, info
+    out = merge_pdfs(ws, ["pharmacy-bill.pdf"], "pharmacy.pdf")
+    assert "Merged 1 PDFs into pharmacy.pdf" in out, out
+    assert os.path.getsize(os.path.join(ws, "pharmacy.pdf")) > 0
+    assert "nothing merged" in merge_pdfs(ws, ["missing.pdf"], "x.pdf")
+
+
+def test_step_budget_and_cancel():
+    import agent.planner as planner
+    ws = tempfile.mkdtemp()
+    calls = {"n": 0}
+
+    def fake_ask(messages, models=None, allow_tools=True):
+        calls["n"] += 1
+        if not allow_tools:
+            return {"role": "assistant", "content": "final answer"}, "m:free", 1
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": str(calls["n"]), "type": "function",
+             "function": {"name": "list_files", "arguments": "{}"}}]}, "m:free", 1
+
+    old_url, old_ask = planner.CONNECTOR_BASE_URL, planner._ask_model
+    planner.CONNECTOR_BASE_URL = "http://connector.test"
+    planner._ask_model = fake_ask
+    try:
+        out = planner.run_agent(ws, "loop forever")
+        assert calls["n"] == planner.MAX_STEPS == 8, calls
+        assert out["summary"] == "final answer"
+        assert out["model_calls"] == 8
+        import threading
+        event = threading.Event()
+        event.set()
+        out = planner.run_agent(ws, "hi", cancel_event=event)
+        assert out["summary"] == "Cancelled."
+    finally:
+        planner.CONNECTOR_BASE_URL, planner._ask_model = old_url, old_ask
+
 if __name__ == "__main__":
     test_flow()
     test_shell_tool_and_outputs()
     test_auth_register_login_and_legacy_claim()
     test_db_limits()
     test_http_end_to_end_mock()
+    test_inspect_and_merge_subset()
+    test_step_budget_and_cancel()
     print("all tests passed")

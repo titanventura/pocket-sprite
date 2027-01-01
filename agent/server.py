@@ -6,6 +6,7 @@ and which model answered.
 """
 import json
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from agent.planner import AGENT_VERSION, CONNECTOR_BASE_URL, MODEL, run_agent
@@ -13,6 +14,7 @@ from agent.tools import list_files
 
 WORKSPACE = os.environ.get("WORKSPACE", os.path.expanduser("~/workspace"))
 os.makedirs(WORKSPACE, exist_ok=True)
+_cancel = threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -36,12 +38,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path.split("?")[0] != "/ask":
+        path = self.path.split("?")[0]
+        if path == "/cancel":
+            _cancel.set()  # best effort: checked between agent rounds
+            return self._send(200, {"ok": True})
+        if path != "/ask":
             return self._send(404, {"error": "not found"})
         try:
             length = int(self.headers.get("Content-Length", 0))
             prompt = json.loads(self.rfile.read(length)).get("prompt", "")
-            self._send(200, run_agent(WORKSPACE, prompt))
+            _cancel.clear()
+            self._send(200, run_agent(WORKSPACE, prompt,
+                                      cancel_event=_cancel))
         except Exception as exc:  # report, never crash the service
             self._send(500, {"error": str(exc)})
 

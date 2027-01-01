@@ -709,6 +709,7 @@ PAGE = """<!DOCTYPE html>
 
         <div class="ask-row">
           <button type="button" class="btn btn-dark" id="askBtn">Ask</button>
+          <button type="button" class="btn" id="cancelBtn" hidden>Cancel</button>
           <span class="model-line" id="modelInfo"></span>
         </div>
         <div class="error-box" id="agentError" role="alert"></div>
@@ -863,6 +864,7 @@ PAGE = """<!DOCTYPE html>
       deleteBtns[i].disabled = filesDisabled;
     }
     el("askBtn").disabled = setupBusy || askBusy;
+    el("cancelBtn").hidden = !askBusy;
     el("prompt").disabled = askBusy;
     var examples = document.querySelectorAll(".example-btn");
     for (var j = 0; j < examples.length; j++) {
@@ -1496,7 +1498,8 @@ PAGE = """<!DOCTYPE html>
       }
       renderOutputs(data.outputs);
       if (data.model) {
-        modelInfo.textContent = "Model: " + data.model;
+        modelInfo.textContent = "Model: " + data.model
+          + (data.model_calls ? " (" + data.model_calls + " model calls)" : "");
       }
       if (Array.isArray(data.outputs) && data.outputs.length) {
         loadFiles().catch(function () { return null; });
@@ -1506,6 +1509,7 @@ PAGE = """<!DOCTYPE html>
         + "not finish. The error is shown above the activity log.</p>";
       showError(agentError, repairHint(err));
     }).finally(function () {
+      clearInterval(askTimer);
       askBusy = false;
       updateButtons();
     });
@@ -1513,6 +1517,12 @@ PAGE = """<!DOCTYPE html>
 
   el("askBtn").addEventListener("click", function () {
     ask(el("prompt").value);
+  });
+  el("cancelBtn").addEventListener("click", function () {
+    el("cancelBtn").disabled = true;
+    api("/api/ask/cancel", { method: "POST", body: {} })
+      .catch(function () { return null; })
+      .finally(function () { el("cancelBtn").disabled = false; });
   });
   el("prompt").addEventListener("keydown", function (event) {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {

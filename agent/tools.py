@@ -12,6 +12,33 @@ import zipfile
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 TEXT_EXTS = {".txt", ".md", ".csv", ".json", ".log"}
+MAX_OUTPUT = 3000  # chars; keeps free-model context lean
+
+
+def cap(text, limit=MAX_OUTPUT):
+    text = str(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n... truncated ({len(text)} chars total)"
+
+
+def is_hidden(relpath):
+    """Junk that should never reach the model or listings."""
+    parts = relpath.replace("\\", "/").split("/")
+    if any(part == "__MACOSX" or part.startswith(".") for part in parts):
+        return True
+    return parts[-1] == "upload.zip"
+
+
+def visible_files(workspace):
+    out = []
+    for root, dirs, files in os.walk(workspace):
+        dirs[:] = [d for d in dirs if d != "__MACOSX" and not d.startswith(".")]
+        for f in sorted(files):
+            rel = os.path.relpath(os.path.join(root, f), workspace)
+            if not is_hidden(rel):
+                out.append(rel)
+    return sorted(out)
 
 
 def _safe(workspace, name):
@@ -23,22 +50,27 @@ def _safe(workspace, name):
 
 
 def list_files(workspace):
-    out = []
-    for root, _dirs, files in os.walk(workspace):
-        for f in sorted(files):
-            rel = os.path.relpath(os.path.join(root, f), workspace)
-            size = os.path.getsize(os.path.join(root, f))
-            out.append(f"{rel} ({size} bytes)")
-    return "\n".join(out) or "(empty)"
+    files = visible_files(workspace)
+    out = [
+        f"{rel} ({os.path.getsize(os.path.join(workspace, rel))} bytes)"
+        for rel in files[:100]
+    ]
+    if len(files) > 100:
+        out.append(f"... and {len(files) - 100} more files")
+    return cap("\n".join(out) or "(empty)")
 
 
 def unzip(workspace, zip_name):
     path = _safe(workspace, zip_name)
     with zipfile.ZipFile(path) as z:
-        names = [n for n in z.namelist() if not n.endswith("/")]
+        names = [n for n in z.namelist()
+                 if not n.endswith("/") and not is_hidden(n)]
         for n in names:  # reject zip-slip entries
             _safe(workspace, n)
-        z.extractall(workspace)
+            target = _safe(workspace, n)
+            os.makedirs(os.path.dirname(target) or workspace, exist_ok=True)
+            with z.open(n) as src, open(target, "wb") as dst:
+                dst.write(src.read())
     return f"Unzipped {len(names)} files."
 
 
@@ -46,29 +78,86 @@ def make_zip(workspace, zip_name="results.zip"):
     path = _safe(workspace, zip_name)
     count = 0
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        for root, _dirs, files in os.walk(workspace):
-            for f in files:
-                full = os.path.join(root, f)
-                if full != path:
-                    z.write(full, os.path.relpath(full, workspace))
-                    count += 1
+        for rel in visible_files(workspace):
+            full = os.path.join(workspace, rel)
+            if full != path and rel != zip_name:
+                z.write(full, rel)
+                count += 1
     return f"Zipped {count} files into {zip_name}."
 
 
-def merge_pdfs(workspace, out_name="merged.pdf"):
-    from pypdf import PdfWriter
+def inspect_pdfs(workspace, names=None):
+    """One call: pages and first text of each PDF, capped.
 
-    pdfs = sorted(
-        f for f in os.listdir(workspace) if f.lower().endswith(".pdf")
-    )
+    Scanned PDFs are flagged as no-text and corrupt ones as corrupt,
+    so the agent can ask the user instead of trying OCR.
+    """
+    from pypdf import PdfReader
+
+    if names:
+        pdfs = [str(n) for n in names]
+    else:
+        pdfs = [f for f in visible_files(workspace)
+                if f.lower().endswith(".pdf")]
+    if not pdfs:
+        return "No PDFs found."
+    lines = []
+    for name in pdfs[:20]:
+        try:
+            reader = PdfReader(_safe(workspace, name))
+            if reader.is_encrypted:
+                lines.append(f"{name}: encrypted, cannot read")
+                continue
+            text = ""
+            for page in reader.pages[:3]:
+                text += " " + (page.extract_text() or "")
+                if len(text) > 300:
+                    break
+            text = " ".join(text.split())[:300]
+            if text:
+                lines.append(f"{name} ({len(reader.pages)} pages): {text}")
+            else:
+                lines.append(
+                    f"{name} ({len(reader.pages)} pages): "
+                    "no text layer, likely scanned"
+                )
+        except Exception as exc:
+            lines.append(f"{name}: corrupt or unreadable ({type(exc).__name__})")
+    if len(pdfs) > 20:
+        lines.append(f"... and {len(pdfs) - 20} more PDFs not inspected")
+    return cap("\n".join(lines), 6000)
+
+
+def merge_pdfs(workspace, files=None, out_name="merged.pdf"):
+    """Merge an explicit list of PDFs (or all PDFs if none given)."""
+    from pypdf import PdfReader, PdfWriter
+
+    if files:
+        pdfs = [str(f) for f in files]
+    else:
+        pdfs = [f for f in visible_files(workspace)
+                if f.lower().endswith(".pdf") and f != out_name]
     if not pdfs:
         return "No PDFs found to merge."
     writer = PdfWriter()
+    merged = []
     for pdf in pdfs:
-        writer.append(os.path.join(workspace, pdf))
+        path = _safe(workspace, pdf)
+        if not os.path.isfile(path):
+            return f"Not found, nothing merged: {pdf}"
+        try:
+            reader = PdfReader(path)
+            if reader.is_encrypted:
+                return f"Encrypted, nothing merged: {pdf}"
+            for page in reader.pages:
+                writer.add_page(page)
+        except Exception as exc:
+            return f"Could not read {pdf} ({type(exc).__name__}), nothing merged."
+        merged.append(pdf)
     with open(_safe(workspace, out_name), "wb") as fh:
         writer.write(fh)
-    return f"Merged {len(pdfs)} PDFs into {out_name}."
+    return cap(f"Merged {len(merged)} PDFs into {out_name}: "
+               + ", ".join(merged))
 
 
 def resize_images(workspace, width=800):
@@ -108,7 +197,7 @@ def make_gallery(workspace, out_name="gallery.html"):
     return f"Gallery with {len(images)} photos saved as {out_name}."
 
 
-def read_text(workspace, name, limit=4000):
+def read_text(workspace, name, limit=2000):
     with open(_safe(workspace, name), errors="replace") as fh:
         return fh.read(limit)
 
@@ -123,14 +212,14 @@ def run_python(workspace, code, timeout=30):
         timeout=timeout,
     )
     out = (proc.stdout + proc.stderr).strip()
-    return out[:4000] or "(no output)"
+    return cap(out, 2000) or "(no output)"
 
 
 def run_shell(workspace, command, timeout=60):
     """Run a shell command on this Sprite, starting in the workspace.
 
     Unrestricted by design: this is the user's own isolated machine.
-    Timeout is capped at 120 seconds and output at 8000 chars.
+    Timeout is capped at 120 seconds and output at 3000 chars.
     """
     if not command or not str(command).strip():
         return "exit code: 2\n(no command given)"
@@ -156,7 +245,7 @@ def run_shell(workspace, command, timeout=60):
         if isinstance(partial, bytes):
             partial = partial.decode(errors="replace")
         out = partial.strip() or "(no output before timeout)"
-    return header + out[: 8000 - len(header)]
+    return header + cap(out, MAX_OUTPUT - len(header))
 
 
 def write_file(workspace, path, content):
@@ -185,15 +274,14 @@ def delete_file(workspace, path):
 def snapshot(workspace):
     """Map of relative path -> {size, mtime} for every workspace file."""
     out = {}
-    for root, _dirs, files in os.walk(workspace):
-        for f in files:
-            full = os.path.join(root, f)
-            try:
-                out[os.path.relpath(full, workspace)] = {
-                    "size": os.path.getsize(full),
-                    "mtime": os.path.getmtime(full),
-                }
-            except OSError:
+    for rel in visible_files(workspace):
+        full = os.path.join(workspace, rel)
+        try:
+            out[rel] = {
+                "size": os.path.getsize(full),
+                "mtime": os.path.getmtime(full),
+            }
+        except OSError:
                 continue  # file vanished mid-walk, skip it
     return out
 
@@ -214,7 +302,18 @@ TOOLS = {
     "list_files": (lambda ws, a: list_files(ws), "List all files with sizes"),
     "unzip": (lambda ws, a: unzip(ws, a.get("zip_name") or a.get("filename") or a.get("name") or "upload.zip"), "Unzip an uploaded zip"),
     "make_zip": (lambda ws, a: make_zip(ws), "Zip everything into results.zip"),
-    "merge_pdfs": (lambda ws, a: merge_pdfs(ws), "Merge all PDFs into merged.pdf"),
+    "inspect_pdfs": (
+        lambda ws, a: inspect_pdfs(ws, a.get("files") or a.get("names")),
+        "Inspect PDFs: pages and first text, flags scanned or corrupt",
+    ),
+    "merge_pdfs": (
+        lambda ws, a: merge_pdfs(
+            ws,
+            a.get("files") or a.get("pdfs") or a.get("names"),
+            a.get("output") or a.get("out_name") or "merged.pdf",
+        ),
+        "Merge an explicit list of PDFs into one output PDF",
+    ),
     "resize_images": (
         lambda ws, a: resize_images(ws, int(a.get("width", 800))),
         "Resize images to a max width",

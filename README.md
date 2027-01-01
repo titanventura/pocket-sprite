@@ -18,7 +18,9 @@ that account and keeps its Sprite.
 Built for Fly.io Hack-mas 2026. The agent runs on a Sprite and calls
 the model through a Sprites connector, so the API key never lands
 on the Sprite. It uses free OpenRouter models only (with fallbacks),
-so the demo costs nothing in model credits. Accounts, hashed
+so the demo costs nothing in model credits. Each request has an
+8 step budget, a 3 minute timeout and a cancel button, and tool
+outputs are capped, to stay inside the free model quota. Accounts, hashed
 passwords (scrypt), persistent sessions and the user to Sprite
 mapping live in SQLite on the Fly volume; the db layer is small
 enough to move to Postgres later if the app ever runs more than

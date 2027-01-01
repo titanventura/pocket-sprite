@@ -14,22 +14,27 @@ working offline for the common requests.
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 
-from agent.tools import TOOLS, changed_files, list_files, snapshot
+from agent.tools import TOOLS, cap, changed_files, list_files, snapshot
 
-AGENT_VERSION = "3"
-MAX_STEPS = 12  # small, to conserve free model quota
+AGENT_VERSION = "4"
+MAX_STEPS = 8  # tool rounds per request, to conserve free model quota
+RUN_TIMEOUT = 180  # seconds for one whole request
+MAX_TOKENS = 800
 CONNECTOR_BASE_URL = os.environ.get("CONNECTOR_BASE_URL", "")
 
 # Verified against the OpenRouter model list on 1 Jan 2027: all free,
 # all support tool calling. Order is preference; fallbacks on 429/404.
+# Fast instruct model first; reasoning-heavy models only as fallback,
+# because their long reasoning burns free quota and time.
 DEFAULT_MODELS = [
-    "z-ai/glm-5.3:free",
-    "prime-intellect/intellect-4:free",
     "google/gemma-4-31b-it:free",
+    "z-ai/glm-5.3:free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "prime-intellect/intellect-4:free",
 ]
 
 
@@ -57,20 +62,25 @@ def _parse_models():
 MODELS = _parse_models()
 MODEL = MODELS[0]
 
-SYSTEM = """You are Pocket Sprite, a friendly agent living on the user's
-personal computer. You have a full computer, not just file tools: you
-can run shell commands, install packages (pip install --user, or apt
-if sudo works), and write and run scripts in any language available.
-Use run_shell for anything the file tools do not cover. Files you
-create in the workspace are downloadable by the user, so prefer
-creating an output file for results (a report, a converted file, a
-zip) instead of only describing them in chat.
-Always use tools before claiming anything about the files. Never say
-you read or created something unless a tool result shows it. Check
-your work with a tool before finishing, for example list the files
-or read the output back. In your final answer, name the output files
-you created and quote the actual result the user asked for.
-Keep it short and friendly."""
+SYSTEM = """You are Pocket Sprite, a friendly agent on the user's
+personal computer. You have at most 8 tool rounds per request, so be
+efficient: batch independent tool calls in one round, and prefer the
+built-in tools over writing scripts.
+
+Rules:
+- pypdf, Pillow and PyMuPDF are already installed. Never use apt or
+  sudo (they cannot work here) and do not install packages for common
+  PDF or image tasks. pip install --user only if truly needed.
+- For PDF questions use inspect_pdfs first, then merge_pdfs with an
+  explicit file list. Never try OCR, tesseract or poppler.
+- If which files match is ambiguous, or PDFs are scanned with no
+  text, state your best guess and ask the user to confirm. Do not
+  merge, delete or overwrite anything destructive on a guess.
+- The file list in the first message is current. Do not call
+  list_files unless files changed since.
+- Use tools before claiming anything. Create output files in the
+  workspace so the user can download them, then name them and quote
+  the actual result. Keep it short and friendly."""
 
 
 # Tool schemas for the model, one per tool in agent/tools.py.
@@ -94,7 +104,15 @@ TOOL_SCHEMAS = [
     _tool("unzip", "Unzip an uploaded zip",
           {"zip_name": {"type": "string"}}, ["zip_name"]),
     _tool("make_zip", "Zip everything into results.zip"),
-    _tool("merge_pdfs", "Merge all PDFs into merged.pdf"),
+    _tool("inspect_pdfs",
+          "Inspect PDFs in one call: pages, first text, scanned or "
+          "corrupt flags. Optional explicit file list.",
+          {"files": {"type": "array", "items": {"type": "string"}}}),
+    _tool("merge_pdfs",
+          "Merge an explicit list of PDFs into one output PDF. "
+          "Omit files only if the user asked for all PDFs.",
+          {"files": {"type": "array", "items": {"type": "string"}},
+           "output": {"type": "string"}}),
     _tool("resize_images", "Resize images to a max width",
           {"width": {"type": "integer"}}),
     _tool("make_gallery", "Build gallery.html from the photos"),
@@ -104,8 +122,7 @@ TOOL_SCHEMAS = [
           {"code": {"type": "string"}}, ["code"]),
     _tool("run_shell",
           "Run a shell command on this computer, starting in the "
-          "workspace. Can install packages and run any program. "
-          "Timeout in seconds, max 120.",
+          "workspace. No apt or sudo. Timeout in seconds, max 120.",
           {"command": {"type": "string"},
            "timeout": {"type": "integer"}}, ["command"]),
     _tool("write_file", "Write a text file in the workspace",
@@ -116,27 +133,29 @@ TOOL_SCHEMAS = [
 ]
 
 
-def _ask_model(messages, models=None):
+def _ask_model(messages, models=None, allow_tools=True):
     """Ask the model, trying each free model in turn.
 
-    Returns (message, model_used). Raises RuntimeError if every free
+    Returns (message, model_used, attempts). Raises if every free
     model fails, for example all of them rate limited.
     """
     errors = []
+    attempts = 0
     for model in models or MODELS:
+        attempts += 1
         req = urllib.request.Request(
             f"{CONNECTOR_BASE_URL}/chat/completions",
             data=json.dumps({
                 "model": model,
                 "messages": messages,
-                "tools": TOOL_SCHEMAS,
-                "max_tokens": 2000,
+                "tools": TOOL_SCHEMAS if allow_tools else [],
+                "max_tokens": MAX_TOKENS,
             }).encode(),
             headers={"Content-Type": "application/json"},  # no key: connector adds it
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             # 429 rate limit, 404 unknown model, 5xx provider trouble,
@@ -158,7 +177,7 @@ def _ask_model(messages, models=None):
             errors.append(f"{model}: unexpected response {str(data)[:200]}")
             continue
         if isinstance(message, dict):
-            return message, model
+            return message, model, attempts
         errors.append(f"{model}: unexpected message {str(message)[:200]}")
     raise RuntimeError(
         "All free models failed, most likely a free model rate limit. "
@@ -199,7 +218,7 @@ def _parse_args(call):
     return args if isinstance(args, dict) else None
 
 
-def run_agent(workspace, prompt):
+def run_agent(workspace, prompt, cancel_event=None):
     """Run one request.
 
     Returns {steps, summary, outputs: [{path, size}], model}, where
@@ -207,7 +226,16 @@ def run_agent(workspace, prompt):
     is the free model that answered, or "offline".
     """
     steps = []
+    model_calls = 0
+    started = time.time()
     before = snapshot(workspace)
+
+    def stopped():
+        if cancel_event is not None and cancel_event.is_set():
+            return "Cancelled."
+        if time.time() - started > RUN_TIMEOUT:
+            return "Stopped: this run took too long. Try a smaller request."
+        return None
 
     def finish(summary, model):
         outputs = [
@@ -216,7 +244,8 @@ def run_agent(workspace, prompt):
             and "__pycache__" not in item["path"].split(os.sep)
         ]
         return {"steps": steps, "summary": summary,
-                "outputs": outputs, "model": model}
+                "outputs": outputs, "model": model,
+                "model_calls": model_calls}
 
     def run_tool(name, args):
         if name not in TOOLS:
@@ -229,7 +258,8 @@ def run_agent(workspace, prompt):
                 result = f"Error: {exc}. Check argument names and retry."
             if not isinstance(result, str):
                 result = str(result)
-        steps.append({"tool": name, "args": args, "result": result})
+        result = cap(result)
+        steps.append({"tool": name, "args": args, "result": cap(result, 1500)})
         return result
 
     if not CONNECTOR_BASE_URL:
@@ -245,8 +275,18 @@ def run_agent(workspace, prompt):
     model_used = MODEL
     models = list(MODELS)
     nudged = False
-    for _ in range(MAX_STEPS):
-        message, model_used = _ask_model(messages, models)
+    for round_no in range(1, MAX_STEPS + 1):
+        stop = stopped()
+        if stop:
+            return finish(stop, model_used)
+        last = round_no == MAX_STEPS
+        if last:
+            messages.append({"role": "user", "content":
+                "Step budget reached. Give your final answer now, or "
+                "ask one clarifying question. No more tools."})
+        message, model_used, attempts = _ask_model(
+            messages, models, allow_tools=not last)
+        model_calls += attempts
         # Stick with the model that worked, to spare free quota.
         models = [model_used] + [m for m in models if m != model_used]
         messages.append(message)
@@ -260,8 +300,11 @@ def run_agent(workspace, prompt):
             content = message.get("content") or ""
             if not isinstance(content, str):
                 content = json.dumps(content)
-            return finish(content[:1000], model_used)
+            return finish(cap(content, 1000), model_used)
         for index, call in enumerate(calls):
+            stop = stopped()
+            if stop:
+                return finish(stop, model_used)
             if not isinstance(call, dict):
                 call = {}
             name = (call.get("function") or {}).get("name") or ""
@@ -276,4 +319,5 @@ def run_agent(workspace, prompt):
                 "tool_call_id": call.get("id") or f"call_{index}",
                 "content": result,
             })
-    return finish("Stopped after the step limit.", model_used)
+    return finish("Stopped after the step limit. Ask me to continue "
+                  "if you want more done.", model_used)
