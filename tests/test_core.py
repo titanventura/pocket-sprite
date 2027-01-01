@@ -207,7 +207,7 @@ def test_step_budget_and_cancel():
     ws = tempfile.mkdtemp()
     calls = {"n": 0}
 
-    def fake_ask(messages, models=None, allow_tools=True):
+    def fake_ask(messages, models=None, allow_tools=True, prompt=None):
         calls["n"] += 1
         if not allow_tools:
             return {"role": "assistant", "content": "final answer"}, "m:free", 1
@@ -296,7 +296,7 @@ def test_preinspection_in_first_message():
     seen = {}
     rounds = {"n": 0}
 
-    def counting_ask(messages, models=None, allow_tools=True):
+    def counting_ask(messages, models=None, allow_tools=True, prompt=None):
         rounds["n"] += 1
         seen.setdefault("first", messages[1]["content"])
         if rounds["n"] == 1:
@@ -446,7 +446,7 @@ def test_completeness_nudge_and_grounded_summary():
     rounds = {"n": 0}
     seen = {}
 
-    def fake_ask(messages, models=None, allow_tools=True):
+    def fake_ask(messages, models=None, allow_tools=True, prompt=None):
         rounds["n"] += 1
         seen.setdefault("first", messages[1]["content"])
         if rounds["n"] == 1:
@@ -490,6 +490,35 @@ def test_completeness_nudge_and_grounded_summary():
         planner.CONNECTOR_BASE_URL, planner._ask_model = old_url, old_ask
 
 
+def test_zip_tool_only_on_zip_intent():
+    import agent.planner as planner
+    merge = "combine all my resumes into one PDF"
+    names = [t["function"]["name"]
+             for t in planner.tool_schemas(merge)]
+    assert "make_zip" not in names, names
+    payload = planner._payload("m:free", [], True, prompt=merge)
+    assert "make_zip" not in [t["function"]["name"]
+                              for t in payload["tools"]]
+    gem = planner._gemini_payload([], True, prompt=merge)
+    decls = gem["tools"][0]["functionDeclarations"]
+    assert "make_zip" not in [d["name"] for d in decls]
+    for prompt in ("zip these files", "make an archive",
+                   "bundle everything", "compress the folder",
+                   "package my files"):
+        names = [t["function"]["name"]
+                 for t in planner.tool_schemas(prompt)]
+        assert "make_zip" in names, prompt
+    # harness guard: shell-created results.zip removed, not in outputs
+    ws = tempfile.mkdtemp()
+    out = run_agent(ws, "run: printf x > results.zip; printf y > out.txt")
+    assert not os.path.exists(os.path.join(ws, "results.zip"))
+    assert all(o["path"] != "results.zip" for o in out["outputs"]), out
+    assert any(o["path"] == "out.txt" for o in out["outputs"]), out
+    # zip intent keeps it
+    out = run_agent(ws, "run: printf x > results.zip # zip please")
+    assert any(o["path"] == "results.zip" for o in out["outputs"]), out
+
+
 if __name__ == "__main__":
     test_flow()
     test_shell_tool_and_outputs()
@@ -505,4 +534,5 @@ if __name__ == "__main__":
     test_merge_receipt_six_resumes()
     test_inventory_completeness_over_20()
     test_completeness_nudge_and_grounded_summary()
+    test_zip_tool_only_on_zip_intent()
     print("all tests passed")

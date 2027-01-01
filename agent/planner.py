@@ -22,7 +22,7 @@ from agent.tools import (TOOLS, cap, changed_files, inspect_pdfs,
                          list_files, pdf_inventory,
                          resolve_pdf_selection, snapshot)
 
-AGENT_VERSION = "6"
+AGENT_VERSION = "7"
 MAX_STEPS = 8  # tool rounds per request, to conserve free model quota
 RUN_TIMEOUT = 180  # seconds for one whole request
 MAX_TOKENS = 2000
@@ -118,6 +118,9 @@ Rules:
   Quote receipt numbers exactly: how many files were merged, page
   counts, and every excluded file with its reason. Never invent a
   count that differs from the receipt.
+- Never create a zip, archive or bundle unless the user explicitly
+  asks for one. Downloadable outputs are the specific files created
+  for the request, not a results.zip of everything.
 - When the request says all or every, account for every candidate
   file: include it, or state why it was excluded. Prefer selecting
   PDFs by their inventory numbers (file_numbers) over typing long
@@ -178,13 +181,33 @@ TOOL_SCHEMAS = [
 ]
 
 
+ZIP_WORDS = ("zip", "archive", "bundle", "compress", "package")
+
+
+def wants_zip(prompt):
+    """True only when the user explicitly asked for a zip/bundle."""
+    import re
+    text = re.sub(r"\S+\.zip\b", "", (prompt or "").lower())
+    return bool(re.search(r"\b(" + "|".join(ZIP_WORDS) + r")\b",
+                          text))
+
+
+def tool_schemas(prompt=None):
+    """Tools for one run. make_zip only when zip was requested, so
+    the model cannot voluntarily bundle everything into results.zip."""
+    if wants_zip(prompt):
+        return list(TOOL_SCHEMAS)
+    return [t for t in TOOL_SCHEMAS
+            if t["function"]["name"] != "make_zip"]
+
+
 def _payload(model, messages, allow_tools, max_tokens=MAX_TOKENS,
-             reasoning=True, provider="openrouter"):
+             reasoning=True, provider="openrouter", prompt=None):
     payload = {
         "model": model,
         "messages": [{k: v for k, v in m.items()
                       if not k.startswith("_")} for m in messages],
-        "tools": TOOL_SCHEMAS if allow_tools else [],
+        "tools": tool_schemas(prompt) if allow_tools else [],
         "max_tokens": max_tokens,
     }
     if reasoning:
@@ -207,7 +230,7 @@ def _is_empty(message):
 
 
 def _gemini_payload(messages, allow_tools, max_tokens=MAX_TOKENS,
-                    reasoning=True):
+                    reasoning=True, prompt=None):
     """Convert chat messages to Gemini generateContent format."""
     system = []
     contents = []
@@ -254,7 +277,7 @@ def _gemini_payload(messages, allow_tools, max_tokens=MAX_TOKENS,
         payload["systemInstruction"] = {"parts": system}
     if allow_tools:
         declarations = []
-        for tool in TOOL_SCHEMAS:
+        for tool in tool_schemas(prompt):
             fn = tool["function"]
             declarations.append({
                 "name": fn["name"],
@@ -292,7 +315,7 @@ def _parse_gemini(data):
     return message, ("length" if finish == "MAX_TOKENS" else finish.lower())
 
 
-def _ask_model(messages, models=None, allow_tools=True):
+def _ask_model(messages, models=None, allow_tools=True, prompt=None):
     """Ask the model, trying each free model in turn.
 
     Returns (message, model_used, attempts). Raises if every free
@@ -320,11 +343,11 @@ def _ask_model(messages, models=None, allow_tools=True):
                 url = (f"{base_url.rstrip('/')}/v1beta/models/"
                        f"{model}:generateContent")
                 body = _gemini_payload(messages, allow_tools,
-                                       max_tokens, reasoning)
+                                       max_tokens, reasoning, prompt)
             else:
                 url = f"{base_url.rstrip('/')}/chat/completions"
                 body = _payload(model, messages, allow_tools,
-                                max_tokens, reasoning, provider)
+                                max_tokens, reasoning, provider, prompt)
             req = urllib.request.Request(
                 url,
                 data=json.dumps(body).encode(),
@@ -523,6 +546,7 @@ def run_agent(workspace, prompt, cancel_event=None):
     candidate_names = {item["name"] for item in candidates}
     last_merge_picked = None  # names requested in the latest merge
     completeness_nudged = False
+    zip_intent = wants_zip(prompt)
 
     def stopped():
         if cancel_event is not None and cancel_event.is_set():
@@ -547,6 +571,8 @@ def run_agent(workspace, prompt, cancel_event=None):
         outputs = [
             item for item in changed_files(before, snapshot(workspace))
             if os.path.basename(item["path"]) != "upload.b64"
+            and (zip_intent
+                 or os.path.basename(item["path"]) != "results.zip")
             and "__pycache__" not in item["path"].split(os.sep)
         ]
         return {"steps": steps, "summary": summary,
@@ -554,6 +580,17 @@ def run_agent(workspace, prompt, cancel_event=None):
                 "model_calls": model_calls}
 
     def run_tool(name, args):
+        if name == "make_zip" and not zip_intent:
+            result = ("Blocked: the user did not ask for a zip or "
+                      "bundle, so no results.zip was created. "
+                      "Downloadable outputs are the specific files "
+                      "created for this request.")
+            steps.append({"tool": name, "args": args,
+                          "result": result})
+            return result
+        zip_path = os.path.join(workspace, "results.zip")
+        zip_before = (os.path.getmtime(zip_path)
+                      if os.path.exists(zip_path) else None)
         if name not in TOOLS:
             result = f"Unknown tool: {name}. Pick one of: {', '.join(TOOLS)}."
         else:
@@ -564,6 +601,12 @@ def run_agent(workspace, prompt, cancel_event=None):
                 result = f"Error: {exc}. Check argument names and retry."
             if not isinstance(result, str):
                 result = str(result)
+        if not zip_intent and name in ("run_shell", "run_python") \
+                and os.path.exists(zip_path) \
+                and os.path.getmtime(zip_path) != zip_before:
+            os.remove(zip_path)
+            result += ("\nNote: results.zip was removed because "
+                       "the user did not ask for a zip or bundle.")
         limit = {"inspect_pdfs": 8000, "merge_pdfs": 6000,
                  "list_files": 8000}.get(name, 3000)
         result = cap(result, limit)
@@ -608,7 +651,7 @@ def run_agent(workspace, prompt, cancel_event=None):
                 "Step budget reached. Give your final answer now, or "
                 "ask one clarifying question. No more tools."})
         message, model_used, attempts = _ask_model(
-            messages, models, allow_tools=not last)
+            messages, models, allow_tools=not last, prompt=prompt)
         model_calls += attempts
         # Stick with the model that worked, to spare free quota.
         models = ([t for t in models if t[2] == model_used]
