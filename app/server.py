@@ -4,6 +4,7 @@ Accounts, cookie sessions, file upload and download, rate limits,
 Sprite creation, and routing requests to the agent on each user's
 Sprite. The thinking happens there, not here.
 """
+import re
 import hmac
 import html
 from pathlib import Path
@@ -210,12 +211,55 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routing -----------------------------------------------------------
 
+    def do_HEAD(self):
+        if self.path.startswith("/demo"):
+            self.do_GET()
+        else:
+            self.send_error(405)
+
+    def demo_video(self):
+        path = Path("/data/hackmas-demo.mp4")
+        if not path.is_file():
+            return self._send(302, b"", "text/plain", {"Location":
+                "https://github.com/titanventura/pocket-sprite/releases/download/hackmas-demo/Pocket-Sprite.mp4"})
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        match = re.fullmatch(r"bytes=([0-9]{1,16})-([0-9]{0,16})", self.headers.get("Range", ""))
+        if match:
+            start = int(match[1])
+            end = min(end, int(match[2] or end))
+            if start > end:
+                return self._send(416, b"", "video/mp4", {"Content-Range": f"bytes */{size}"})
+        self.send_response(206 if match else 200)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Type", "video/mp4")
+        if match:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        remaining = end - start + 1
+        self.send_header("Content-Length", str(remaining))
+        self.end_headers()
+        if self.command != "HEAD":
+            with path.open("rb") as video:
+                video.seek(start)
+                while remaining:
+                    block = video.read(min(remaining, 131072))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    remaining -= len(block)
+
     def do_GET(self):
         try:
             parsed = urllib.parse.urlparse(self.path)
             query = urllib.parse.parse_qs(parsed.query)
             if parsed.path == "/":
                 self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+            elif parsed.path in ("/demo", "/demo/"):
+                self._send(200, (DEMO / "watch.html").read_bytes(), "text/html; charset=utf-8")
+            elif parsed.path == "/demo/video.mp4":
+                self.demo_video()
+            elif parsed.path == "/demo/collage.jpg":
+                self._send(200, (DEMO / "collage.jpg").read_bytes(), "image/jpeg")
             elif parsed.path in ("/presentation", "/presentation/"):
                 code = os.environ.get("INVITE_CODE", "") if PUBLIC_INVITE else ""
                 deck = (DEMO / "presentation.html").read_text(encoding="utf-8")

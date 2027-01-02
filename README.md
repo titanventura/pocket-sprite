@@ -2,7 +2,7 @@
 
 Your own little computer in the cloud, for your files.
 
-[Watch the presentation](https://pocket-sprite.fly.dev/presentation) ·
+[Watch the video](https://pocket-sprite.fly.dev/demo) · [View the presentation](https://pocket-sprite.fly.dev/presentation) ·
 [Try the collage demo](https://pocket-sprite.fly.dev/presentation#demo)
 
 Create an account with a username, password and invite code. The
