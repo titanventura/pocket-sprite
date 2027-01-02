@@ -2,6 +2,9 @@
 
 Your own little computer in the cloud, for your files.
 
+[Watch the presentation](https://pocket-sprite.fly.dev/presentation) ·
+[Try the collage demo](https://pocket-sprite.fly.dev/presentation#demo)
+
 Create an account with a username, password and invite code. The
 signup wizard then creates your Sprite step by step (creating,
 installing the agent, connecting the model, ready) before you
@@ -12,8 +15,10 @@ An agent living on your personal Fly.io Sprite does the work. It
 has a full shell on its own isolated machine, so it can run scripts
 and install packages. Files it creates come back as downloads.
 Your account, session, Sprite and files persist between visits.
-Registering with a username from the old name-only login claims
-that account and keeps its Sprite.
+When `PUBLIC_INVITE=1`, slide four displays the current `INVITE_CODE`
+to anyone. Legacy account claims are disabled in this mode. To end
+public registration, disable the flag and rotate the published code
+before allowing legacy account claims again.
 
 Built for Fly.io Hack-mas 2026. The agent runs on a Sprite and calls
 the model through a Sprites connector, so the API key never lands

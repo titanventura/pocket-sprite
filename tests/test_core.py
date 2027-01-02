@@ -62,6 +62,11 @@ def test_auth_register_login_and_legacy_claim():
         raise AssertionError("legacy login should ask to register")
     except AuthError as exc:
         assert "register" in str(exc).lower()
+    try:
+        db.register("aswath-s", "secret1", allow_claim=False)
+        raise AssertionError("public signup claimed an existing workspace")
+    except AuthError as exc:
+        assert exc.status == 409
     token, user = db.register("aswath-s", "secret1")
     assert user["sprite"] == "my-first-sprite-pocket-aswath-s"  # kept
     assert db.user_for_token(token)["name"] == "aswath-s"
@@ -166,6 +171,15 @@ def test_http_end_to_end_mock():
             return json.loads(payload) if ctype == "application/json" else payload
 
     try:
+        assert b'href="/presentation"' in call("/")
+        with patch("app.server.PUBLIC_INVITE", False):
+            assert b"test-invite" not in call("/presentation")
+        with patch("app.server.PUBLIC_INVITE", True):
+            assert b"<strong>test-invite</strong>" in call("/presentation")
+        with zipfile.ZipFile(io.BytesIO(call("/presentation/Weekend.zip"))) as archive:
+            assert len(archive.namelist()) == 6
+            for name in archive.namelist():
+                assert call("/presentation/" + name) == archive.read(name)
         try:
             call("/api/register", {"username": "tester", "password": "secret1",
                                    "invite_code": "wrong"})

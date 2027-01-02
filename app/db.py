@@ -154,7 +154,7 @@ class DB:
         self.conn.commit()
         return token
 
-    def register(self, username, password):
+    def register(self, username, password, *, allow_claim=True):
         """Create an account, or claim a legacy name-only row.
 
         Returns (session_token, user). The sprite mapping of a claimed
@@ -163,7 +163,7 @@ class DB:
         username = _validate(username, password)
         with _lock:
             user = self._user_by_name(username)
-            if user is not None and user["password_hash"]:
+            if user is not None and (user["password_hash"] or not allow_claim):
                 raise AuthError("username taken", status=409)
             if user is None:
                 self.conn.execute(

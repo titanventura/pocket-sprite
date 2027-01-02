@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Sprite • 90-second walkthrough</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eeefe9;color:#151515;font-family:Arial,Helvetica,sans-serif}
+main{height:100dvh;display:grid;place-items:center;overflow:hidden;background:radial-gradient(#15151516 1px,transparent 1.5px) 0 0/19px 19px}
+article{width:min(100vw,177.7778vh);aspect-ratio:16/9;position:relative;container-type:inline-size}
+header,footer{position:absolute;left:6%;right:6%;display:flex;justify-content:space-between;align-items:center;font:bold 1.24cqw Menlo,monospace;letter-spacing:.04em}
+header{top:7%}footer{bottom:7%;font-size:1.05cqw}
+header b{font:900 1.82cqw Arial;letter-spacing:-.06em}
+header b:before{content:"";display:inline-block;width:1.12cqw;height:1.12cqw;background:#f54e00;border:.16cqw solid currentColor;margin-right:.63cqw;transform:rotate(-9deg)}
+section{position:absolute;inset:16% 6%;display:none;align-items:center;justify-content:space-between;gap:3cqw}
+section.active{display:flex}
+h1,h2,p{margin:0}
+h1,h2{font-size:6.45cqw;letter-spacing:-.067em;line-height:.98;font-weight:900}
+h1{font-size:8.3cqw}
+p{margin-top:2.25cqw;font-size:2.3cqw;line-height:1.32;letter-spacing:-.025em;max-width:45cqw}
+em{font-style:normal;color:#bd3900}
+svg{width:35cqw;flex:none}
+#cards{width:22cqw;margin-right:8cqw;transform:rotate(4deg);background:#fffef8;border:.2cqw solid;padding:1cqw;box-shadow:.6cqw .6cqw #151515;display:grid;grid-template-columns:1fr 1fr;gap:.55cqw}
+#cards img{width:100%}
+#cards code{grid-column:span 2;margin:.6cqw 0 .1cqw}
+.diagram{width:88cqw;display:block;margin:2.5cqw 0}
+.diagram text{font:700 24px Arial;letter-spacing:-.6px;fill:#151515}
+.diagram .sub{font:19px Arial}
+.wide h2{font-size:5.2cqw}
+.wide p{font-size:2.06cqw;max-width:82cqw!important;margin-top:1.5cqw}
+#launch{display:inline-block;padding:1.08cqw 1.9cqw;background:#f54e00;color:#151515;border:.2cqw solid;border-radius:.65cqw;box-shadow:.33cqw .33cqw #151515;font:bold 1.9cqw Arial}
+#launch:hover{background:#f9bd2b}
+body[data-slide="2"]{background:#171714;color:#fffef6}
+body[data-slide="2"] em{color:#f9bd2b}
+body[data-slide="3"]{background:#bcd3ff}
+body[data-slide="4"]{background:#f9bd2b}
+.wide{width:100%}
+.wide p{max-width:68cqw}
+code{font:700 1.42cqw Menlo,monospace;letter-spacing:.01em}
+a{color:inherit;text-decoration:none}
+#bar{height:5px;background:#f54e00;position:fixed;bottom:0;left:0}
+#tools{position:fixed;bottom:8px;left:50%;transform:translateX(-50%);background:#151515;color:white;padding:8px 14px;border-radius:10px;white-space:nowrap;font:13px Arial}
+button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:6px}
+button:hover{color:#f9bd2b}
+[hidden]{display:none!important}
+.actions{display:flex;align-items:center;gap:1.8cqw;font:bold 1.38cqw Arial;flex-wrap:wrap}
+.actions button{color:inherit;font:inherit;padding:0}
+.actions a:not(#launch),#prompt{text-decoration:underline;text-underline-offset:.3em}
+#invite strong{font:700 1.48cqw monospace;background:#fffef8;padding:.42cqw .6cqw;border-radius:.4cqw;user-select:all}
+#invite:has(strong:empty){display:none}
+@media(max-width:580px){#tools{font-size:11px;padding:3px;max-width:100%;white-space:normal;text-align:center}}
+</style>
+<main><article>
+<header><b>Pocket Sprite</b><span>FLY.IO &nbsp;/&nbsp; HACK-MAS 2026</span></header>
+<section class="active"><div><h1>Pocket<br><em>Sprite</em></h1><p>Your own cloud computer with an AI agent that works on your files. Just ask in plain English.</p></div>
+<svg viewBox="0 0 360 330" role="img" aria-label="A smiling pocket computer">
+<g stroke="#151515" stroke-width="5" stroke-linejoin="round" transform="rotate(5 180 165)">
+<rect x="44" y="33" width="271" height="260" rx="26" fill="#151515"/>
+<rect x="32" y="22" width="271" height="260" rx="26" fill="#f54e00"/>
+<rect x="54" y="44" width="227" height="155" rx="14" fill="#151515"/>
+<path d="M111 93h19v28h-19z M202 93h19v28h-19z M132 139h13v12h42v-12h13v15h-10v10h-48v-10h-10z" fill="#f9bd2b" stroke="none"/>
+<circle cx="81" cy="237" r="14" fill="#f9bd2b"/>
+<path d="M179 235h86" stroke-linecap="round" stroke-width="10"/>
+<path d="M78 283v15h35v-15m113 0v15h35v-15" fill="#151515"/>
+</g></svg></section>
+<section><div><h2>Six moments.<br><em>One weekend.</em></h2><p>Here are six scenes from a weekend with friends. Can my agent turn them into a cozy scrapbook page?</p></div>
+<div id="cards"><img alt="Coffee" src="/presentation/01-Coffee.jpg"><img alt="Rain" src="/presentation/02-Rain.jpg"><img alt="Picnic" src="/presentation/03-Picnic.jpg"><img alt="Pizza" src="/presentation/04-Pizza.jpg"><img alt="Campfire" src="/presentation/05-Campfire.jpg"><img alt="Movie" src="/presentation/06-Movie.jpg"><code>Weekend.zip</code></div></section>
+<section><div class="wide"><h2>Where do my files go?</h2><svg class="diagram" role="img" aria-label="Browser to Pocket Sprite app to Your Fly.io Sprite" text-anchor="middle" viewBox="0 0 1200 174"><g transform="translate(4 38)"><rect width="316" height="108" x="5" y="5" rx="12" fill="#f9bd2b"/><rect width="316" height="108" rx="12" fill="#fffef8" stroke="#151515" stroke-width="3"/><text x="158" y="46">Browser</text><text class="sub" x="158" y="78">Upload a ZIP and ask</text></g><g transform="translate(383 92)"><path stroke="#f9bd2b" stroke-width="4" fill="none" d="M-42 0H42M30 -11L42 0L30 11"/><text y="-21" style="fill:#f9bd2b;font:17px monospace">send</text></g><g transform="translate(439 38)"><rect width="316" height="108" x="5" y="5" rx="12" fill="#f9bd2b"/><rect width="316" height="108" rx="12" fill="#bcd3ff" stroke="#151515" stroke-width="3"/><text x="158" y="46">Pocket Sprite app</text><text class="sub" x="158" y="78">Check login and find Sprite</text></g><g transform="translate(818 92)"><path stroke="#f9bd2b" stroke-width="4" fill="none" d="M-42 0H42M30 -11L42 0L30 11"/><text y="-21" style="fill:#f9bd2b;font:17px monospace">route</text></g><g transform="translate(874 38)"><rect width="316" height="108" x="5" y="5" rx="12" fill="#f9bd2b"/><rect width="316" height="108" rx="12" fill="#f9bd2b" stroke="#151515" stroke-width="3"/><text x="158" y="46">Your Fly.io Sprite</text><text class="sub" x="158" y="78">Agent + persistent files</text></g></svg><p>The app checks my login and sends my files to my own isolated Linux computer on Fly.io. They stay there when I close the tab.</p></div></section>
+<section><div class="wide"><h2>How does the agent build it?</h2><p>A Sprites connector lets the agent consult the model without storing the API key on my Sprite. The agent runs Python on my Sprite to create the collage.</p><svg class="diagram" role="img" aria-label="AI agent to Python on your Sprite to Weekend.jpg" text-anchor="middle" viewBox="0 0 1200 174"><g transform="translate(4 38)"><rect width="316" height="108" x="5" y="5" rx="12" fill="#151515"/><rect width="316" height="108" rx="12" fill="#fffef8" stroke="#151515" stroke-width="3"/><text x="158" y="46">AI agent</text><text class="sub" x="158" y="78">Plan with the model</text></g><g transform="translate(383 92)"><path stroke="#151515" stroke-width="4" fill="none" d="M-42 0H42M30 -11L42 0L30 11"/><text y="-21" style="fill:#151515;font:17px monospace">run</text></g><g transform="translate(439 38)"><rect width="316" height="108" x="5" y="5" rx="12" fill="#151515"/><rect width="316" height="108" rx="12" fill="#f9bd2b" stroke="#151515" stroke-width="3"/><text x="158" y="46">Python on your Sprite</text><text class="sub" x="158" y="78">Build the collage</text></g><g transform="translate(818 92)"><path stroke="#151515" stroke-width="4" fill="none" d="M-42 0H42M30 -11L42 0L30 11"/><text y="-21" style="fill:#151515;font:17px monospace">write</text></g><g transform="translate(874 38)"><rect width="316" height="108" x="5" y="5" rx="12" fill="#151515"/><rect width="316" height="108" rx="12" fill="#d3f0da" stroke="#151515" stroke-width="3"/><text x="158" y="46">Weekend.jpg</text><text class="sub" x="158" y="78">Save and download</text></g></svg><div class="actions"><a id="launch" href="/" target="_blank" rel="noopener">Try the live demo ↗</a>
+<button id="invite" title="Copy the invite code">Invite code <strong>__INVITE__</strong></button>
+<a href="/presentation/Weekend.zip" download>Weekend.zip ↓</a>
+<button id="prompt">Copy prompt</button></div></div></section>
+<section><div><h2>Your files.<br>Your computer.<br>Your words.</h2><p>That’s Pocket Sprite. Come back anytime and pick up where you left off.</p></div><svg style="width:26cqw" viewBox="0 0 360 330" role="img" aria-label="A smiling pocket computer">
+<g stroke="#151515" stroke-width="5" stroke-linejoin="round" transform="rotate(5 180 165)">
+<rect x="44" y="33" width="271" height="260" rx="26" fill="#151515"/>
+<rect x="32" y="22" width="271" height="260" rx="26" fill="#f54e00"/>
+<rect x="54" y="44" width="227" height="155" rx="14" fill="#151515"/>
+<path d="M111 93h19v28h-19z M202 93h19v28h-19z M132 139h13v12h42v-12h13v15h-10v10h-48v-10h-10z" fill="#f9bd2b" stroke="none"/>
+<circle cx="81" cy="237" r="14" fill="#f9bd2b"/>
+<path d="M179 235h86" stroke-linecap="round" stroke-width="10"/>
+<path d="M78 283v15h35v-15m113 0v15h35v-15" fill="#151515"/>
+</g></svg></section>
+<footer><a target="_blank" rel="noopener" href="/">pocket-sprite.fly.dev ↗</a><span id="num">01 / 05</span></footer>
+</article></main>
+<div id="bar"></div>
+<nav id="tools"><button id="notes">N · Cue window</button> &nbsp; <button id="play">Space · Start</button> &nbsp; <button id="demo">D · Open demo</button> &nbsp; <button id="hide">H · Hide</button></nav>
+<script>
+const $=id=>document.getElementById(id), slides=[...document.querySelectorAll('section')];
+async function copy(button, value){
+ const old=button.innerHTML;
+ try{await navigator.clipboard.writeText(value)}
+ catch{window.prompt('Copy this text',value);return}
+ button.disabled=true;
+ button.textContent='Copied ✓';
+ setTimeout(()=>{button.innerHTML=old;button.disabled=false},1300);
+}
+$('invite').onclick=()=>copy($('invite'),$('invite').querySelector('strong').textContent);
+$('prompt').onclick=()=>copy($('prompt'),demoPrompt);
+const times=[0,8,17,28,39,45];
+let i=0,t=0,last=0,playing=false,win;
+function show(n){
+ i=Math.max(0,Math.min(4,n)); slides.forEach((s,k)=>s.classList.toggle('active',k===i));
+ document.body.dataset.slide=i;$('num').textContent='0'+(i+1)+' / 05';
+}
+function seek(n){if(live)endDemo();playing=false;show(n);t=times[i];$('tools').hidden=true}
+function toggle(){if(live)endDemo();if(i===3&&t>=39){show(4)}if(t>=45){t=0;show(0)}playing=!playing;last=performance.now();$('tools').hidden=true}
+let live=false;
+function demo(){ $('launch').click() }
+$('launch').onclick=()=>{
+ playing=false;live=true;$('tools').hidden=true;
+ show(4);t=39;
+ if(win&&!win.closed)win.startDemo();
+};
+function endDemo(){live=false;if(win&&!win.closed)win.finishDemo()}
+window.addEventListener('focus',()=>{if(live)endDemo()});
+document.addEventListener('visibilitychange',()=>{if(live&&!document.hidden)endDemo()});
+function tick(){
+ const now=performance.now();
+ if(playing){t=Math.min(45,t+(now-last)/1000);if(i===3&&t>=39){t=39;playing=false}else if(i<4&&t>=times[i+1])show(i+1);if(t>=45)playing=false}
+ last=now;$('bar').style.width=(100*t/45)+'%';
+ $('play').textContent='Space · '+(playing?'Pause':t===45?'Replay':t?'Resume':'Start');
+ if(!live&&win&&!win.closed&&win.update)win.update(i,t,playing);
+}
+setInterval(tick,80);
+function followHash(){if(location.hash==='#demo')seek(3)}
+window.addEventListener('hashchange',followHash);
+followHash();
+const demoPrompt='Turn my six numbered JPGs into a cozy scrapbook collage, in order. Use a warm peach background, white photo borders, soft shadows and a little strip of pastel tape on each photo. Arrange them in a neat 3 by 2 grid with equal gaps and generous outer margins. Keep every picture square and fully visible. No text or rotation. Save as Weekend.jpg and keep my originals.';
+function notes(){
+ win=window.open('','pocketNotes','popup,width=460,height=680');
+ if(!win){alert('Allow pop-ups for the cue window.');return}
+ win.document.open();win.document.write(`<!doctype html><meta charset="utf-8"><title>Presenter cues</title>
+ <style>body{background:#181816;color:#fafaf0;font:17px/1.35 Arial;padding:14px}h2{color:#ffbf3c;margin:6px 0}p{margin:8px 0 18px}small{color:#c6c6bd}button{background:#ffbf3c;color:#151515;font:bold 15px Arial;padding:10px;border:0;border-radius:6px;cursor:pointer}textarea{width:100%;box-sizing:border-box;background:#333;color:white;font:16px/1.3 Arial;border:none;padding:8px;height:92px}</style>
+ <small>Record the browser window, including tab changes. Keep these notes outside it.</small>
+ <h2 id="time">Ready</h2><p id="line"></p>
+ <button id="start">Start / pause slides</button> <button id="go">Open demo</button>
+ <h2>Live demo · 45 seconds</h2>
+ <p>0–8s · Drop Weekend.zip. Leave ZIP extraction on.</p>
+ <textarea readonly>${demoPrompt}</textarea><button onclick="copyText(this)">Copy demo prompt</button>
+ <p>8–25s · Paste and ask. “I’m giving the agent the layout. It handles the image processing.”</p>
+ <p>25–40s · Download Weekend.jpg and show it. “Six drawings, one scrapbook page. The originals are still here.”</p>
+ <p>40–45s · Return to the presentation tab for the closing line.</p>
+ <script>
+ const cues=${JSON.stringify(slides.map(s=>s.querySelector('p').textContent))};
+ function copyText(b){b.previousElementSibling.select();if(document.execCommand('copy'))b.textContent='Copied'}
+ const clock=document.getElementById('time'),line=document.getElementById('line');
+ let timer;
+ function update(i,t,playing){clock.textContent=i===3&&t>=39?'Click Try the live demo':i===4?'Closing · Hold for 6 seconds':(i+1)+'/5 · '+Math.floor(t)+'s'+(playing?'':' · paused');line.textContent=cues[i]}
+ function finishDemo(){clearInterval(timer)}
+ function startDemo(){finishDemo();let start=Date.now();line.textContent='Return to the deck after showing the collage.';timer=setInterval(()=>clock.textContent='Live demo · '+Math.floor((Date.now()-start)/1000)+'s',200)}
+ <\/script>`);win.document.close();
+ win.document.getElementById('start').onclick=toggle;win.document.getElementById('go').onclick=demo;
+}
+$('notes').onclick=notes;$('play').onclick=toggle;$('demo').onclick=demo;$('hide').onclick=()=>$('tools').hidden=true;
+document.querySelector('main').onclick=e=>{if(!e.target.closest('a,button'))seek(i+1)};
+onkeydown=e=>{if(e.key===' '&&e.target.closest('.actions button'))return;if(e.metaKey||e.ctrlKey||e.altKey)return;switch(e.key.toLowerCase()){
+case ' ':e.preventDefault();toggle();break;case 'arrowright':seek(i+1);break;case 'arrowleft':seek(i-1);break;case 'h':$('tools').hidden=!$('tools').hidden;break;case 'r':seek(0);break;case 'n':notes();break;case 'd':demo();break;}};
+</script></html>

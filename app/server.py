@@ -5,6 +5,10 @@ Sprite creation, and routing requests to the agent on each user's
 Sprite. The thinking happens there, not here.
 """
 import hmac
+import html
+from pathlib import Path
+import secrets
+import zipfile
 import json
 import mimetypes
 import os
@@ -18,6 +22,28 @@ from app.config import config
 from app.db import DB, AuthError
 from app.sprites import SpritesClient, TooLargeError, sprite_name_for
 from app.web import PAGE
+
+DEMO = Path(__file__).with_name("demo")
+PUBLIC_INVITE = os.environ.get("PUBLIC_INVITE") == "1"
+SIGNUP_NOTE = (
+    '<a href="/presentation#demo" target="_blank" rel="noopener">'
+    'Get the invite code and sample files ↗</a>'
+    if PUBLIC_INVITE else
+    "Returning from the name-only version? Register with your old username "
+    "to keep your Sprite and files."
+)
+PAGE = PAGE.replace("__SIGNUP_NOTE__", SIGNUP_NOTE)
+
+with zipfile.ZipFile(DEMO / "Weekend.zip") as archive:
+    DEMO_IMAGES = {"/presentation/" + name: archive.read(name)
+                   for name in archive.namelist() if name.endswith(".jpg")}
+
+
+def new_sprite_name(user):
+    # Public usernames can normalize to the same slug. Existing mappings stay intact.
+    key = f"demo-{user['id']}-{secrets.token_hex(5)}" if PUBLIC_INVITE else user["name"]
+    return sprite_name_for(key, config.sprite_prefix)
+
 
 db = DB(config.db_path, session_days=config.session_days)
 sprites = SpritesClient(config)
@@ -177,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
         if not name:
             if db.sprite_count() >= config.max_sprites:
                 raise RuntimeError("Demo is full right now, please try later.")
-            name = sprite_name_for(user["name"], config.sprite_prefix)
+            name = new_sprite_name(user)
         sprites.ensure(name)
         db.set_sprite(user["id"], name, "ready")
         return name
@@ -190,6 +216,16 @@ class Handler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(parsed.query)
             if parsed.path == "/":
                 self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+            elif parsed.path in ("/presentation", "/presentation/"):
+                code = os.environ.get("INVITE_CODE", "") if PUBLIC_INVITE else ""
+                deck = (DEMO / "presentation.html").read_text(encoding="utf-8")
+                self._send(200, deck.replace("__INVITE__", html.escape(code)).encode(),
+                           "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            elif parsed.path == "/presentation/Weekend.zip":
+                self._send(200, (DEMO / "Weekend.zip").read_bytes(), "application/zip",
+                           {"Content-Disposition": 'attachment; filename="Weekend.zip"'})
+            elif parsed.path in DEMO_IMAGES:
+                self._send(200, DEMO_IMAGES[parsed.path], "image/jpeg")
             elif parsed.path == "/api/me":
                 self.me()
             elif parsed.path == "/api/onboarding/status":
@@ -280,7 +316,8 @@ class Handler(BaseHTTPRequestHandler):
         if problem:
             code = 429 if problem.startswith("Too many") else 403
             return self._error(code, problem)
-        token, user = db.register(data.get("username"), data.get("password"))
+        token, user = db.register(data.get("username"), data.get("password"),
+                                  allow_claim=not PUBLIC_INVITE)
         self._auth_reply(token, user)
 
     def login(self):
@@ -335,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
             if user["id"] in _active_onboarding:
                 return self._send_json(200, _onboarding_payload(user))
             _active_onboarding.add(user["id"])
-        name = user["sprite"] or sprite_name_for(user["name"], config.sprite_prefix)
+        name = user["sprite"] or new_sprite_name(user)
         if not user["sprite"] and db.sprite_count() >= config.max_sprites:
             with _onboarding_lock:
                 _active_onboarding.discard(user["id"])

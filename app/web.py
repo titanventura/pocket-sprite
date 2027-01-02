@@ -569,6 +569,7 @@ PAGE = """<!DOCTYPE html>
         <p class="tagline">Your own small computer in the cloud, for your files.</p>
       </div>
     </div>
+    <a class="btn btn-small btn-yellow" href="/presentation" target="_blank" rel="noopener">Presentation ↗</a>
     <div class="session" id="sessionBox">
       <div class="session-meta">
         <div class="session-user" id="sessionUser"></div>
@@ -614,9 +615,7 @@ PAGE = """<!DOCTYPE html>
         <div class="error-box" id="authError" role="alert"></div>
       </form>
       <div class="auth-note">
-        <strong>Used Pocket Sprite before passwords?</strong>
-        Create an account with the same username you used then, and your
-        existing Sprite and its files are claimed to your new account.
+        __SIGNUP_NOTE__
       </div>
     </div>
   </section>
